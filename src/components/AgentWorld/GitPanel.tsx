@@ -142,19 +142,19 @@ export default function GitPanel({ projectPath, className = '', hideHeader = fal
     try {
       const [branchResult, statusResult, diffResult, logResult] = await Promise.all([
         window.electronAPI.shell.exec({
-          command: 'git branch --show-current 2>/dev/null || git rev-parse --abbrev-ref HEAD 2>/dev/null',
+          command: 'git branch --show-current',
           cwd: projectPath,
         }),
         window.electronAPI.shell.exec({
-          command: 'git status --porcelain --untracked-files=all 2>/dev/null',
+          command: 'git status --porcelain --untracked-files=all',
           cwd: projectPath,
         }),
         window.electronAPI.shell.exec({
-          command: 'git diff --stat 2>/dev/null | tail -20',
+          command: 'git diff --stat',
           cwd: projectPath,
         }),
         window.electronAPI.shell.exec({
-          command: 'git log --oneline --pretty=format:"%h|%s|%an|%ar" -10 2>/dev/null',
+          command: 'git log --oneline --pretty=format:"%h|%s|%an|%ar" -10',
           cwd: projectPath,
         }),
       ]);
@@ -222,11 +222,13 @@ export default function GitPanel({ projectPath, className = '', hideHeader = fal
 
   // Open project in Cursor IDE
   const handleOpenInCursor = useCallback(async () => {
-    if (!projectPath || !window.electronAPI?.shell?.exec) return;
+    if (!projectPath || !window.electronAPI?.shell) return;
     try {
-      await window.electronAPI.shell.exec({
-        command: `open -a "Cursor" "${projectPath}"`,
-      });
+      if (window.electronAPI.shell.openInCursor) {
+        await window.electronAPI.shell.openInCursor(projectPath);
+      } else {
+        await window.electronAPI.shell.openPath(projectPath);
+      }
     } catch (err) {
       console.error('Failed to open in Cursor:', err);
     }

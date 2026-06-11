@@ -117,6 +117,11 @@ const FileTreeNode = memo(function FileTreeNode({
 });
 
 // Build tree structure from flat paths - memoized helper
+function joinFsPath(basePath: string, relativePath: string): string {
+  const separator = basePath.includes('\\') ? '\\' : '/';
+  return `${basePath.replace(/[\\/]+$/, '')}${separator}${relativePath.split('/').join(separator)}`;
+}
+
 function buildFileTree(paths: string[], basePath: string): FileNode[] {
   const root: FileNode[] = [];
   const seen = new Set<string>();
@@ -148,7 +153,7 @@ function buildFileTree(paths: string[], basePath: string): FileNode[] {
         }
       } else {
         seen.add(pathKey);
-        const fullPath = `${basePath}/${pathKey}`.replace(/\r/g, '');
+        const fullPath = joinFsPath(basePath, pathKey).replace(/\r/g, '');
         const isFile = isLast;
         const node: FileNode = {
           name: part,
@@ -198,27 +203,24 @@ export default function CodePanel({ projectPath, className = '' }: CodePanelProp
 
   // Load file tree from project directory
   const loadFileTree = useCallback(async () => {
-    if (!projectPath || !window.electronAPI?.shell?.exec) return;
+    if (!projectPath || !window.electronAPI?.fs?.listFiles) return;
 
     setLoading(true);
 
     try {
-      const result = await window.electronAPI.shell.exec({
-        command: `find . -maxdepth 3 -type f 2>/dev/null | grep -v node_modules | grep -v '/\\.git' | grep -v '/dist/' | grep -v '/\\.next/' | grep -v __pycache__ | sort | head -300`,
-        cwd: projectPath,
+      const result = await window.electronAPI.fs.listFiles({
+        root: projectPath,
+        maxDepth: 3,
+        limit: 300,
       });
 
-      if (result.success && result.output) {
-        const paths = result.output
-          .split('\n')
-          .map((p) => p.replace(/\r/g, '').trim())
-          .filter((p) => p && p !== '.');
-        const tree = buildFileTree(paths, projectPath);
+      if (result.success && result.files.length > 0) {
+        const tree = buildFileTree(result.files, projectPath);
         setFileTree(tree);
       }
 
       const gitResult = await window.electronAPI.shell.exec({
-        command: 'git status --porcelain 2>/dev/null || echo ""',
+        command: 'git status --porcelain',
         cwd: projectPath,
       });
 
@@ -239,19 +241,20 @@ export default function CodePanel({ projectPath, className = '' }: CodePanelProp
 
   // Load file content
   const loadFileContent = useCallback(async (filePath: string) => {
-    if (!window.electronAPI?.shell?.exec) return;
+    if (!window.electronAPI?.fs?.readTextFile) return;
 
     const cleanPath = filePath.replace(/\r/g, '').trim();
     setSelectedFile(cleanPath);
     setFileContent('Loading...');
 
     try {
-      const result = await window.electronAPI.shell.exec({
-        command: `cat "${cleanPath}" 2>/dev/null | head -500`,
+      const result = await window.electronAPI.fs.readTextFile({
+        filePath: cleanPath,
+        maxLines: 500,
       });
 
-      if (result.success && result.output) {
-        setFileContent(result.output.replace(/\r/g, ''));
+      if (result.success) {
+        setFileContent(result.content.replace(/\r/g, ''));
       } else {
         setFileContent(result.error || 'Failed to load file');
       }
@@ -291,53 +294,38 @@ export default function CodePanel({ projectPath, className = '' }: CodePanelProp
 
   // Search for files or content
   const handleSearch = useCallback(async () => {
-    if (!searchQuery.trim() || !projectPath || !window.electronAPI?.shell?.exec) return;
+    if (!searchQuery.trim() || !projectPath || !window.electronAPI?.fs?.searchFiles) return;
 
     setIsSearching(true);
     setSearchResults([]);
 
     try {
       if (searchMode === 'file') {
-        const result = await window.electronAPI.shell.exec({
-          command: `find . -maxdepth 5 -type f -iname "*${searchQuery}*" 2>/dev/null | grep -v node_modules | grep -v '/\\.git' | grep -v '/dist/' | grep -v '/\\.next/' | head -50`,
-          cwd: projectPath,
+        const result = await window.electronAPI.fs.searchFiles({
+          root: projectPath,
+          query: searchQuery,
+          maxDepth: 5,
+          limit: 50,
         });
 
-        if (result.success && result.output) {
-          const files = result.output
-            .split('\n')
-            .map((p) => p.replace(/\r/g, '').trim().replace(/^\.\//, ''))
-            .filter((p) => p)
-            .map((p) => ({ path: `${projectPath}/${p}` }));
+        if (result.success) {
+          const files = result.files.map((p) => ({ path: joinFsPath(projectPath, p) }));
           setSearchResults(files);
         }
       } else {
-        const result = await window.electronAPI.shell.exec({
-          command: `grep -rn --include="*.ts" --include="*.tsx" --include="*.js" --include="*.jsx" --include="*.json" --include="*.css" --include="*.md" "${searchQuery}" . 2>/dev/null | grep -v node_modules | grep -v '/\\.git' | head -50`,
-          cwd: projectPath,
+        const result = await window.electronAPI.fs.searchFileContents({
+          root: projectPath,
+          query: searchQuery,
+          maxDepth: 5,
+          limit: 50,
         });
 
-        if (result.success && result.output) {
-          const matches = result.output
-            .split('\n')
-            .map((line) => line.replace(/\r/g, '').trim())
-            .filter((line) => line)
-            .map((line) => {
-              const colonIndex = line.indexOf(':');
-              const secondColonIndex = line.indexOf(':', colonIndex + 1);
-              if (colonIndex > 0 && secondColonIndex > colonIndex) {
-                const filePath = line.slice(0, colonIndex).replace(/^\.\//, '');
-                const lineNum = parseInt(line.slice(colonIndex + 1, secondColonIndex), 10);
-                const match = line.slice(secondColonIndex + 1).trim();
-                return {
-                  path: `${projectPath}/${filePath}`,
-                  line: lineNum,
-                  match: match.slice(0, 100),
-                };
-              }
-              return null;
-            })
-            .filter((r): r is { path: string; line: number; match: string } => r !== null);
+        if (result.success) {
+          const matches = result.matches.map((match) => ({
+            path: joinFsPath(projectPath, match.path),
+            line: match.line,
+            match: match.match,
+          }));
           setSearchResults(matches);
         }
       }

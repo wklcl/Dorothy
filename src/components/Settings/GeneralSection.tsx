@@ -38,6 +38,7 @@ interface GeneralSectionProps {
 
 export const GeneralSection = ({ info, appSettings, onSaveAppSettings }: GeneralSectionProps) => {
   const [updateState, setUpdateState] = useState<UpdateState>('idle');
+  const isWindows = info?.platform === 'win32';
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [downloadPercent, setDownloadPercent] = useState(0);
@@ -192,8 +193,11 @@ export const GeneralSection = ({ info, appSettings, onSaveAppSettings }: General
               </div>
             </div>
             <Toggle
-              enabled={appSettings.statusLineEnabled === true}
-              onChange={() => onSaveAppSettings({ statusLineEnabled: !appSettings.statusLineEnabled })}
+              enabled={!isWindows && appSettings.statusLineEnabled === true}
+              onChange={() => {
+                if (!isWindows) onSaveAppSettings({ statusLineEnabled: !appSettings.statusLineEnabled });
+              }}
+              disabled={isWindows}
             />
           </div>
         </div>

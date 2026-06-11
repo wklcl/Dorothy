@@ -206,6 +206,7 @@ printf "\\n"
 
 const SCRIPT_PATH = path.join(os.homedir(), '.dorothy', 'statusline.sh');
 const CLAUDE_SETTINGS_PATH = path.join(os.homedir(), '.claude', 'settings.json');
+const isWindows = process.platform === 'win32';
 
 /**
  * Install the statusline script to ~/.dorothy/statusline.sh
@@ -256,6 +257,11 @@ function writeClaudeSettings(settings: Record<string, unknown>): void {
  * Enable the statusline: install script + add config to Claude settings.json
  */
 export function enableStatusLine(): void {
+  if (isWindows) {
+    disableStatusLine();
+    return;
+  }
+
   installScript();
 
   const settings = readClaudeSettings();
@@ -288,6 +294,7 @@ export function disableStatusLine(): void {
  * Check if statusline is currently configured in Claude settings.json
  */
 export function isStatusLineConfigured(): boolean {
+  if (isWindows) return false;
   const settings = readClaudeSettings();
   return settings.statusLine != null;
 }

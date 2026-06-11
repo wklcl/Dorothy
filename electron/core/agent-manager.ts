@@ -10,6 +10,7 @@ import { AGENTS_FILE, DATA_DIR } from '../constants';
 import { ensureDataDir, isSuperAgent } from '../utils';
 import { ptyProcesses } from './pty-manager';
 import { buildFullPath } from '../utils/path-builder';
+import { getInteractiveShellArgs, getLoginShell, withPathEnv } from '../utils/platform';
 import { getProvider } from '../providers';
 import { extractStatusLine } from '../utils/ansi';
 import { scheduleTick } from '../utils/agents-tick';
@@ -239,7 +240,7 @@ export async function initAgentPty(
   handleStatusChangeNotificationCallback: (agent: AgentStatus, newStatus: string) => void,
   saveAgentsCallback: () => void
 ): Promise<string> {
-  const shell = '/bin/bash';
+  const shell = getLoginShell();
   let cwd = agent.worktreePath || agent.projectPath;
 
   if (!fs.existsSync(cwd)) {
@@ -300,19 +301,23 @@ export async function initAgentPty(
   const agentProvider = getProvider(agent.provider);
   const providerEnvVars = agentProvider.getPtyEnvVars(agent.id, agent.projectPath, agent.skills);
 
-  const ptyProcess = pty.spawn(shell, ['-l'], {
-    name: 'xterm-256color',
-    cols: 120,
-    rows: 30,
-    cwd,
-    env: {
+  const env = withPathEnv(
+    {
       ...process.env as { [key: string]: string },
-      PATH: fullPath,
       ...providerEnvVars,
       // Load CLAUDE.md from --add-dir directories (e.g. ~/.dorothy)
       CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1',
       ...tasmaniaEnv,
     },
+    fullPath,
+  );
+
+  const ptyProcess = pty.spawn(shell, getInteractiveShellArgs(), {
+    name: 'xterm-256color',
+    cols: 120,
+    rows: 30,
+    cwd,
+    env,
   });
 
   const ptyId = uuidv4();

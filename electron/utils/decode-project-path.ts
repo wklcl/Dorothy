@@ -14,8 +14,13 @@ import * as fs from 'fs';
  * `docs.octav.fi`, and `charlie_rabiller` are all correctly reconstructed.
  */
 export function decodeProjectPath(dirName: string): string {
-  const tokens = dirName.replace(/^-/, '').split('-');
-  let resolved = '/';
+  const normalized = dirName.replace(/^-/, '');
+  const driveMatch = normalized.match(/^([a-zA-Z])--(.+)$/);
+  const pathApi = driveMatch ? path.win32 : path.posix;
+  const tokens = (driveMatch ? driveMatch[2] : normalized)
+    .split('-')
+    .filter(token => token.length > 0);
+  let resolved = driveMatch ? `${driveMatch[1].toUpperCase()}:\\` : '/';
   let i = 0;
 
   while (i < tokens.length) {
@@ -26,7 +31,7 @@ export function decodeProjectPath(dirName: string): string {
 
       if (len === 1) {
         // Single token — no separator ambiguity
-        const candidate = path.join(resolved, subTokens[0]);
+        const candidate = pathApi.join(resolved, subTokens[0]);
         try {
           if (fs.existsSync(candidate)) {
             resolved = candidate;
@@ -39,7 +44,7 @@ export function decodeProjectPath(dirName: string): string {
         // Try all separator combinations (-, ., _) for this group of tokens
         const names = separatorCombinations(subTokens);
         for (const name of names) {
-          const candidate = path.join(resolved, name);
+          const candidate = pathApi.join(resolved, name);
           try {
             if (fs.existsSync(candidate)) {
               resolved = candidate;
@@ -55,7 +60,7 @@ export function decodeProjectPath(dirName: string): string {
 
     if (!matched) {
       // Nothing found on disk — append the single token as-is
-      resolved = path.join(resolved, tokens[i]);
+      resolved = pathApi.join(resolved, tokens[i]);
       i++;
     }
   }

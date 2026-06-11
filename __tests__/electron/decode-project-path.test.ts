@@ -50,6 +50,24 @@ function registerPaths(fullPaths: string[]) {
   return allPaths;
 }
 
+function registerWindowsPath(fullPath: string) {
+  const normalized = fullPath.replace(/\//g, '\\');
+  const parts = normalized.split('\\').filter(Boolean);
+  let current = parts.shift() || '';
+  const paths = new Set<string>([current.endsWith('\\') ? current : `${current}\\`]);
+  current = current.endsWith('\\') ? current : `${current}\\`;
+  for (const part of parts) {
+    current = `${current}${part}`;
+    paths.add(current);
+    current = `${current}\\`;
+    paths.add(current);
+  }
+  existsSyncMock.mockImplementation((p: fs.PathLike) => {
+    return paths.has(String(p));
+  });
+  return paths;
+}
+
 describe('decodeProjectPath', () => {
   describe('simple paths (no ambiguity)', () => {
     it('decodes a basic path with no dashes or dots in names', () => {
@@ -147,6 +165,14 @@ describe('decodeProjectPath', () => {
       registerPath('/Users/charlie/Documents/octav-admin-frontend-v2');
       expect(decodeProjectPath('-Users-charlie-Documents-octav-admin-frontend-v2'))
         .toBe('/Users/charlie/Documents/octav-admin-frontend-v2');
+    });
+  });
+
+  describe('Windows drive-letter paths', () => {
+    it('decodes a Windows drive prefix with slash-to-dash encoding', () => {
+      registerWindowsPath('E:\\e-docker-apps\\Dorothy');
+      expect(decodeProjectPath('E--e-docker-apps-Dorothy'))
+        .toBe('E:\\e-docker-apps\\Dorothy');
     });
   });
 });

@@ -1,6 +1,7 @@
 import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
+import { getPathEnv } from './platform';
 
 /**
  * Build a full PATH string that includes nvm node versions,
@@ -11,10 +12,12 @@ import * as os from 'os';
  */
 export function buildFullPath(extraPaths: string[] = []): string {
   const homeDir = process.env.HOME || os.homedir();
-  const existingPath = process.env.PATH || '';
+  const existingPath = getPathEnv();
 
   const additionalPaths = [
     ...extraPaths,
+    path.join(homeDir, 'AppData', 'Roaming', 'npm'),
+    path.join(homeDir, '.local', 'bin'),
     path.join(homeDir, '.nvm/versions/node/v20.11.1/bin'),
     path.join(homeDir, '.nvm/versions/node/v22.0.0/bin'),
     '/usr/local/bin',
@@ -35,5 +38,5 @@ export function buildFullPath(extraPaths: string[] = []): string {
     }
   }
 
-  return [...new Set([...additionalPaths, ...existingPath.split(':')])].join(':');
+  return [...new Set([...additionalPaths, ...existingPath.split(path.delimiter)])].join(path.delimiter);
 }

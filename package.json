@@ -15,12 +15,18 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "electron:dev": "concurrently \"npm run dev\" \"npm run electron:start\"",
-    "electron:start": "wait-on http://localhost:3000 && tsc -p electron/tsconfig.json && NODE_ENV=development electron .",
-    "electron:prepare": "bash scripts/electron-prepare.sh",
-    "electron:build": "npm run electron:prepare && electron-builder --mac",
+    "electron:start": "wait-on http://localhost:3000 && tsc -p electron/tsconfig.json && node scripts/electron-start.mjs",
+    "electron:prepare": "node scripts/electron-prepare.mjs",
+    "electron:build": "npm run electron:prepare && electron-builder",
+    "electron:build:mac": "npm run electron:prepare && electron-builder --mac",
     "electron:build:linux": "npm run electron:prepare && electron-builder --linux",
-    "electron:pack": "npm run electron:prepare && electron-builder --dir --mac",
-    "electron:pack:linux": "npm run electron:prepare && electron-builder --dir --linux"
+    "electron:build:win": "npm run electron:prepare && electron-builder --win --x64",
+    "electron:build:win:arm64": "npm run electron:prepare && electron-builder --win --arm64",
+    "electron:pack": "npm run electron:prepare && electron-builder --dir",
+    "electron:pack:mac": "npm run electron:prepare && electron-builder --dir --mac",
+    "electron:pack:linux": "npm run electron:prepare && electron-builder --dir --linux",
+    "electron:pack:win": "npm run electron:prepare && electron-builder --dir --win --x64",
+    "electron:pack:win:arm64": "npm run electron:prepare && electron-builder --dir --win --arm64"
   },
   "build": {
     "appId": "io.dorothy.app",
@@ -131,6 +137,23 @@
         "StartupNotify": "true",
         "Categories": "Development;IDE;"
       }
+    },
+    "win": {
+      "icon": "public/icon.ico",
+      "signAndEditExecutable": false,
+      "target": [
+        "nsis",
+        "zip"
+      ],
+      "artifactName": "Dorothy-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "Dorothy",
+      "artifactName": "Dorothy-Setup-${version}-${arch}.${ext}"
     },
     "deb": {
       "maintainer": "Charlie85270",

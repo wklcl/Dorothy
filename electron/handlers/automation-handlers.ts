@@ -5,6 +5,16 @@ import * as os from 'os';
 import { spawn } from 'child_process';
 import { getProvider } from '../providers';
 import type { AgentProvider } from '../types';
+import { buildFullPath } from '../utils/path-builder';
+import { createWindowsScheduledTask, deleteWindowsScheduledTask } from '../utils/windows-task-scheduler';
+import {
+  buildChangeDirectoryCommand,
+  findExecutable,
+  getLoginShell,
+  getShellCommandArgs,
+  shellQuote,
+  withPathEnv,
+} from '../utils/platform';
 
 // ============================================
 // Automation IPC handlers
@@ -164,58 +174,7 @@ async function getCLIPath(providerId: string = 'claude'): Promise<string> {
     // Ignore settings read errors
   }
 
-  // Method 1: Run which with bash to get proper PATH (including nvm, etc.)
-  const shellWhich = await new Promise<string | null>((resolve) => {
-    const proc = spawn('/bin/bash', ['-l', '-c', `which ${binaryName}`], {
-      env: { ...process.env, HOME: os.homedir() }
-    });
-    let output = '';
-    proc.stdout.on('data', (data) => { output += data; });
-    proc.on('close', (code) => {
-      if (code === 0 && output.trim()) {
-        resolve(output.trim());
-      } else {
-        resolve(null);
-      }
-    });
-    proc.on('error', () => resolve(null));
-  });
-
-  if (shellWhich && fs.existsSync(shellWhich)) {
-    return shellWhich;
-  }
-
-  // Method 2: Check common locations
-  const commonPaths = [
-    `/usr/local/bin/${binaryName}`,
-    `/opt/homebrew/bin/${binaryName}`,
-    path.join(os.homedir(), `.local/bin/${binaryName}`),
-  ];
-
-  // Also check for any nvm node version
-  const nvmDir = path.join(os.homedir(), '.nvm/versions/node');
-  if (fs.existsSync(nvmDir)) {
-    try {
-      const versions = fs.readdirSync(nvmDir);
-      for (const version of versions) {
-        const binPath = path.join(nvmDir, version, 'bin', binaryName);
-        if (fs.existsSync(binPath)) {
-          return binPath;
-        }
-      }
-    } catch {
-      // Ignore errors
-    }
-  }
-
-  for (const p of commonPaths) {
-    if (fs.existsSync(p)) {
-      return p;
-    }
-  }
-
-  // Fallback
-  return `/usr/local/bin/${binaryName}`;
+  return findExecutable(binaryName);
 }
 
 // Legacy alias for backward compatibility
@@ -362,6 +321,36 @@ async function removeAutomationLaunchdJob(automationId: string): Promise<void> {
   }
 }
 
+async function createAutomationWindowsTask(automation: Automation): Promise<void> {
+  const automationProvider: AgentProvider = automation.agent.provider || getDefaultProvider();
+  const binaryPath = await getCLIPath(automationProvider);
+  const cliProvider = getProvider(automationProvider);
+  const prompt = `Use the run_automation MCP tool to run automation with id "${automation.id}". Report the results briefly.`;
+  const logPath = path.join(os.homedir(), '.dorothy', 'logs', `automation-${automation.id}.log`);
+  const cronSchedule = automation.schedule.type === 'cron' && automation.schedule.cron
+    ? automation.schedule.cron
+    : intervalToCron(automation.schedule.intervalMinutes || 60);
+
+  const providerCommand = cliProvider.buildScheduledCommand({
+    binaryPath,
+    prompt,
+    autonomous: true,
+    mcpConfigPath: path.join(os.homedir(), '.claude', 'mcp.json'),
+    outputFormat: 'stream-json',
+    verbose: true,
+  });
+
+  await createWindowsScheduledTask({
+    taskName: `automation-${automation.id}`,
+    schedule: cronSchedule,
+    scriptPath: path.join(os.homedir(), '.dorothy', 'scripts', `automation-${automation.id}.ps1`),
+    projectPath: automation.agent.projectPath || os.homedir(),
+    command: providerCommand,
+    logPath,
+    pathEnv: buildFullPath(),
+  });
+}
+
 /**
  * Register all automation IPC handlers
  */
@@ -460,8 +449,11 @@ export function registerAutomationHandlers(): void {
       saveAutomations(automations);
 
       // Create launchd job on macOS
-      if (os.platform() === 'darwin') {
+      const platform = os.platform();
+      if (platform === 'darwin') {
         await createAutomationLaunchdJob(newAutomation);
+      } else if (platform === 'win32') {
+        await createAutomationWindowsTask(newAutomation);
       }
 
       return { success: true, automationId: newAutomation.id };
@@ -496,13 +488,22 @@ export function registerAutomationHandlers(): void {
       saveAutomations(automations);
 
       // Handle enable/disable of launchd job
-      if (os.platform() === 'darwin' && params.enabled !== undefined && params.enabled !== wasEnabled) {
-        if (params.enabled) {
-          // Re-create the launchd job
-          await createAutomationLaunchdJob(automations[index]);
-        } else {
-          // Remove the launchd job
-          await removeAutomationLaunchdJob(id);
+      if (params.enabled !== undefined && params.enabled !== wasEnabled) {
+        const platform = os.platform();
+        if (platform === 'darwin') {
+          if (params.enabled) {
+            // Re-create the launchd job
+            await createAutomationLaunchdJob(automations[index]);
+          } else {
+            // Remove the launchd job
+            await removeAutomationLaunchdJob(id);
+          }
+        } else if (platform === 'win32') {
+          if (params.enabled) {
+            await createAutomationWindowsTask(automations[index]);
+          } else {
+            await deleteWindowsScheduledTask(`automation-${id}`).catch(() => undefined);
+          }
         }
       }
 
@@ -526,8 +527,11 @@ export function registerAutomationHandlers(): void {
       saveAutomations(automations);
 
       // Remove launchd job on macOS
-      if (os.platform() === 'darwin') {
+      const platform = os.platform();
+      if (platform === 'darwin') {
         await removeAutomationLaunchdJob(id);
+      } else if (platform === 'win32') {
+        await deleteWindowsScheduledTask(`automation-${id}`).catch(() => undefined);
       }
 
       return { success: true };
@@ -547,16 +551,49 @@ export function registerAutomationHandlers(): void {
       }
 
       // Run the script directly
+      const platform = os.platform();
       const scriptPath = path.join(os.homedir(), '.dorothy', 'scripts', `automation-${id}.sh`);
-      if (fs.existsSync(scriptPath)) {
+      if (platform !== 'win32' && fs.existsSync(scriptPath)) {
         spawn('bash', [scriptPath], {
           detached: true,
           stdio: 'ignore',
         }).unref();
         return { success: true, message: 'Automation triggered' };
       }
+      if (platform !== 'win32') {
+        return { success: false, error: 'Automation script not found' };
+      }
 
-      return { success: false, error: 'Automation script not found' };
+      const automationProvider: AgentProvider = automation.agent.provider || getDefaultProvider();
+      const binaryPath = await getCLIPath(automationProvider);
+      const cliProvider = getProvider(automationProvider);
+      const prompt = `Use the run_automation MCP tool to run automation with id "${automation.id}". Report the results briefly.`;
+      const logPath = path.join(os.homedir(), '.dorothy', 'logs', `automation-${automation.id}.log`);
+      const logsDir = path.dirname(logPath);
+      if (!fs.existsSync(logsDir)) {
+        fs.mkdirSync(logsDir, { recursive: true });
+      }
+
+      const providerCommand = cliProvider.buildScheduledCommand({
+        binaryPath,
+        prompt,
+        autonomous: true,
+        mcpConfigPath: path.join(os.homedir(), '.claude', 'mcp.json'),
+        outputFormat: 'stream-json',
+        verbose: true,
+      });
+      const shellCommand = buildChangeDirectoryCommand(automation.agent.projectPath || os.homedir(), providerCommand);
+      const redirectCommand = platform === 'win32'
+        ? `${shellCommand} *> ${shellQuote(logPath)}`
+        : `${shellCommand} >> ${shellQuote(logPath)} 2>&1`;
+      const proc = spawn(getLoginShell(), getShellCommandArgs(redirectCommand), {
+        detached: true,
+        stdio: 'ignore',
+        env: withPathEnv(process.env, buildFullPath()),
+      });
+      proc.unref();
+
+      return { success: true, message: 'Automation triggered' };
     } catch (err) {
       console.error('Error running automation:', err);
       return { success: false, error: err instanceof Error ? err.message : 'Failed to run automation' };

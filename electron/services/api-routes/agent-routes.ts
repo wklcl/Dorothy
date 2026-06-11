@@ -6,6 +6,14 @@ import { v4 as uuidv4 } from 'uuid';
 import { agents, saveAgents } from '../../core/agent-manager';
 import { ptyProcesses, writeProgrammaticInput } from '../../core/pty-manager';
 import { buildFullPath } from '../../utils/path-builder';
+import {
+  buildChangeDirectoryCommand,
+  commandPath,
+  getLoginShell,
+  getShellCommandArgs,
+  shellQuote,
+  withPathEnv,
+} from '../../utils/platform';
 import { AgentStatus, AgentCharacter } from '../../types';
 import { RouteApp, RouteContext } from './types';
 
@@ -162,8 +170,8 @@ export function registerAgentRoutes(app_: RouteApp, ctx: RouteContext): void {
       return;
     }
 
-    const workingDir = (agent.worktreePath || agent.projectPath).replace(/'/g, "'\\''");
-    let command = `cd '${workingDir}' && claude`;
+    const workingDir = agent.worktreePath || agent.projectPath;
+    let command = commandPath('claude');
 
     const isAutomationAgent = agent.name?.toLowerCase().includes('automation:');
     const usePrintMode = printMode || isAutomationAgent;
@@ -178,12 +186,12 @@ export function registerAgentRoutes(app_: RouteApp, ctx: RouteContext): void {
     if (isSuperAgentApi || isAutomationAgent) {
       const mcpConfigPath = path.join(app.getPath('home'), '.claude', 'mcp.json');
       if (fs.existsSync(mcpConfigPath)) {
-        command += ` --mcp-config '${mcpConfigPath}'`;
+        command += ` --mcp-config ${shellQuote(mcpConfigPath)}`;
       }
     }
 
     if (agent.secondaryProjectPath) {
-      command += ` --add-dir '${agent.secondaryProjectPath.replace(/'/g, "'\\''")}'`;
+      command += ` --add-dir ${shellQuote(agent.secondaryProjectPath)}`;
     }
     const effectiveMode = bodyPermissionMode ?? agent.permissionMode ?? (agent.skipPermissions ? 'auto' : 'normal');
     if (effectiveMode === 'auto' || effectiveMode === 'bypass') {
@@ -195,7 +203,7 @@ export function registerAgentRoutes(app_: RouteApp, ctx: RouteContext): void {
         sendJson({ error: 'Invalid model name' }, 400);
         return;
       }
-      command += ` --model '${resolvedModel}'`;
+      command += ` --model ${shellQuote(resolvedModel)}`;
     }
 
     let finalPrompt = prompt;
@@ -203,24 +211,28 @@ export function registerAgentRoutes(app_: RouteApp, ctx: RouteContext): void {
       const skillsList = agent.skills.join(', ');
       finalPrompt = `[IMPORTANT: Use these skills for this session: ${skillsList}. Invoke them with /<skill-name> when relevant to the task.] ${prompt}`;
     }
-    command += ` '${finalPrompt.replace(/'/g, "'\\''")}'`;
+    command += ` ${shellQuote(finalPrompt)}`;
 
-    const shell = '/bin/bash';
+    command = buildChangeDirectoryCommand(workingDir, command);
+    const shell = getLoginShell();
     const fullPath = buildFullPath();
-
-    const ptyProcess = pty.spawn(shell, ['-l', '-c', command], {
-      name: 'xterm-256color',
-      cols: 120,
-      rows: 40,
-      cwd: workingDir,
-      env: {
+    const env = withPathEnv(
+      {
         ...process.env,
-        PATH: fullPath,
         TERM: 'xterm-256color',
         CLAUDE_SKILLS: agent.skills?.join(',') || '',
         CLAUDE_AGENT_ID: agent.id,
         CLAUDE_PROJECT_PATH: agent.projectPath,
       },
+      fullPath,
+    );
+
+    const ptyProcess = pty.spawn(shell, getShellCommandArgs(command), {
+      name: 'xterm-256color',
+      cols: 120,
+      rows: 40,
+      cwd: workingDir,
+      env,
     });
 
     const ptyId = uuidv4();

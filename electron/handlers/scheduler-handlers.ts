@@ -7,6 +7,17 @@ import { v4 as uuidv4 } from 'uuid';
 import { getMainWindow } from '../core/window-manager';
 import { getProvider } from '../providers';
 import type { AgentProvider, AgentStatus, AppSettings } from '../types';
+import {
+  buildChangeDirectoryCommand,
+  findExecutable,
+  getLoginShell,
+  getShellCommandArgs,
+  isWindows,
+  shellQuote,
+  withPathEnv,
+} from '../utils/platform';
+import { buildFullPath } from '../utils/path-builder';
+import { createWindowsScheduledTask, deleteWindowsScheduledTask } from '../utils/windows-task-scheduler';
 
 // ============================================
 // Scheduler IPC handlers (native implementation)
@@ -241,21 +252,7 @@ async function getCLIPath(providerId: AgentProvider = 'claude'): Promise<string>
     // Ignore settings read errors
   }
 
-  // Fallback: try to detect via which
-  return new Promise((resolve) => {
-    const proc = spawn('/bin/bash', ['-l', '-c', `which ${binaryName}`], {
-      env: { ...process.env, HOME: os.homedir() }
-    });
-    let output = '';
-    proc.stdout.on('data', (data) => { output += data; });
-    proc.on('close', () => {
-      const detectedPath = output.trim() || `/usr/local/bin/${binaryName}`;
-      resolve(detectedPath);
-    });
-    proc.on('error', () => {
-      resolve(`/usr/local/bin/${binaryName}`);
-    });
-  });
+  return findExecutable(binaryName);
 }
 
 // Legacy alias for backward compatibility
@@ -500,6 +497,38 @@ async function createCronJob(
       });
       setCron.on('error', reject);
     });
+  });
+}
+
+async function createWindowsSchedulerJob(
+  taskId: string,
+  schedule: string,
+  projectPath: string,
+  prompt: string,
+  autonomous: boolean,
+  provider: AgentProvider = 'claude'
+): Promise<void> {
+  const binaryPath = await getCLIPath(provider);
+  const logPath = path.join(os.homedir(), '.claude', 'logs', `${taskId}.log`);
+  const statusInstruction = `\n\n[IMPORTANT] Use the update_scheduled_task_status MCP tool to report your progress:\n1. At the START of your work, call it with task_id="${taskId}" and status="running"\n2. When FINISHED successfully, call it with status="success" and a brief summary\n3. If ERRORS occurred, use status="error" (total failure) or "partial" (some parts succeeded)`;
+  const cliProvider = getProvider(provider);
+  const providerCommand = cliProvider.buildScheduledCommand({
+    binaryPath,
+    prompt: prompt + statusInstruction,
+    autonomous,
+    mcpConfigPath: path.join(os.homedir(), '.claude', 'mcp.json'),
+    outputFormat: 'stream-json',
+    verbose: true,
+  });
+
+  await createWindowsScheduledTask({
+    taskName: `scheduler-${taskId}`,
+    schedule,
+    scriptPath: path.join(os.homedir(), '.dorothy', 'scripts', `${taskId}.ps1`),
+    projectPath,
+    command: providerCommand,
+    logPath,
+    pathEnv: buildFullPath(),
   });
 }
 
@@ -874,8 +903,12 @@ export function registerSchedulerHandlers(deps: SchedulerDeps): void {
       // Create platform-specific job
       if (os.platform() === 'darwin') {
         await createLaunchdJob(taskId, schedule, config.projectPath, config.prompt, autonomous, taskProvider);
-      } else {
+      } else if (os.platform() === 'linux') {
         await createCronJob(taskId, schedule, config.projectPath, config.prompt, autonomous, taskProvider);
+      } else if (isWindows) {
+        await createWindowsSchedulerJob(taskId, schedule, config.projectPath, config.prompt, autonomous, taskProvider);
+      } else {
+        console.warn(`Native scheduled task registration is not implemented on ${os.platform()}; task metadata was saved.`);
       }
 
       return { success: true, taskId };
@@ -929,7 +962,7 @@ export function registerSchedulerHandlers(deps: SchedulerDeps): void {
             fs.unlinkSync(plistPath);
           }
         }
-      } else {
+      } else if (os.platform() === 'linux') {
         // Remove from crontab (Linux)
         await new Promise<void>((resolve) => {
           const getCron = spawn('crontab', ['-l']);
@@ -949,12 +982,18 @@ export function registerSchedulerHandlers(deps: SchedulerDeps): void {
           });
           getCron.on('error', () => resolve());
         });
+      } else if (isWindows) {
+        await deleteWindowsScheduledTask(`scheduler-${taskId}`).catch(() => undefined);
       }
 
       // Remove script file
       const scriptPath = path.join(os.homedir(), '.dorothy', 'scripts', `${taskId}.sh`);
       if (fs.existsSync(scriptPath)) {
         fs.unlinkSync(scriptPath);
+      }
+      const windowsScriptPath = path.join(os.homedir(), '.dorothy', 'scripts', `${taskId}.ps1`);
+      if (fs.existsSync(windowsScriptPath)) {
+        fs.unlinkSync(windowsScriptPath);
       }
 
       return { success: true };
@@ -1054,6 +1093,11 @@ export function registerSchedulerHandlers(deps: SchedulerDeps): void {
       fs.writeFileSync(scriptPath, scriptContent);
       fs.chmodSync(scriptPath, '755');
 
+      if (isWindows) {
+        await createWindowsSchedulerJob(taskId, schedule, projectPath, prompt, autonomous, taskProvider);
+        return { success: true };
+      }
+
       // If schedule changed, recreate the platform job
       if (scheduleChanged) {
         if (os.platform() === 'darwin') {
@@ -1078,7 +1122,7 @@ export function registerSchedulerHandlers(deps: SchedulerDeps): void {
 
           // Create new launchd job with updated schedule
           await createLaunchdJob(taskId, schedule, projectPath, prompt, autonomous, taskProvider);
-        } else {
+        } else if (os.platform() === 'linux') {
           // Remove old cron entry
           await new Promise<void>((resolve) => {
             const getCron = spawn('crontab', ['-l']);
@@ -1100,6 +1144,8 @@ export function registerSchedulerHandlers(deps: SchedulerDeps): void {
 
           // Create new cron job
           await createCronJob(taskId, schedule, projectPath, prompt, autonomous, taskProvider);
+        } else {
+          console.warn(`Native scheduled task rescheduling is not implemented on ${os.platform()}; task metadata was updated.`);
         }
       }
 
@@ -1128,7 +1174,7 @@ export function registerSchedulerHandlers(deps: SchedulerDeps): void {
       }
 
       const scriptPath = path.join(os.homedir(), '.dorothy', 'scripts', `${taskId}.sh`);
-      if (fs.existsSync(scriptPath)) {
+      if (!isWindows && fs.existsSync(scriptPath)) {
         spawn('bash', [scriptPath], {
           detached: true,
           stdio: 'ignore',
@@ -1140,6 +1186,7 @@ export function registerSchedulerHandlers(deps: SchedulerDeps): void {
       const meta = loadSchedulerMetadata();
       const taskProvider: AgentProvider = meta[taskId]?.provider || resolveDefaultProvider(deps);
       const binaryPath = await getCLIPath(taskProvider);
+      const cliProvider = getProvider(taskProvider);
 
       const logPath = path.join(os.homedir(), '.claude', 'logs', `${taskId}.log`);
       const logsDir = path.dirname(logPath);
@@ -1147,10 +1194,22 @@ export function registerSchedulerHandlers(deps: SchedulerDeps): void {
         fs.mkdirSync(logsDir, { recursive: true });
       }
 
-      const flags = task.autonomous ? '--dangerously-skip-permissions' : '';
-      const proc = spawn('bash', ['-c', `cd "${task.projectPath}" && "${binaryPath}" ${flags} -p '${task.prompt?.replace(/'/g, "'\\''")}' >> "${logPath}" 2>&1`], {
+      const providerCommand = cliProvider.buildScheduledCommand({
+        binaryPath,
+        prompt: task.prompt || '',
+        autonomous: task.autonomous ?? true,
+        mcpConfigPath: path.join(os.homedir(), '.claude', 'mcp.json'),
+        outputFormat: 'stream-json',
+        verbose: true,
+      });
+      const shellCommand = buildChangeDirectoryCommand(task.projectPath || os.homedir(), providerCommand);
+      const redirectCommand = isWindows
+        ? `${shellCommand} *> ${shellQuote(logPath)}`
+        : `${shellCommand} >> ${shellQuote(logPath)} 2>&1`;
+      const proc = spawn(getLoginShell(), getShellCommandArgs(redirectCommand), {
         detached: true,
         stdio: 'ignore',
+        env: withPathEnv(process.env, buildFullPath()),
       });
       proc.unref();
 
@@ -1262,7 +1321,11 @@ export function registerSchedulerHandlers(deps: SchedulerDeps): void {
       // Clean up existing watcher for this task
       const existing = logWatchers.get(taskId);
       if (existing) {
-        existing.watcher.close();
+        try {
+          existing.watcher.close();
+        } catch {
+          // Ignore watcher close races on Windows.
+        }
         logWatchers.delete(taskId);
       }
 
@@ -1299,6 +1362,18 @@ export function registerSchedulerHandlers(deps: SchedulerDeps): void {
           // File may have been deleted or rotated
         }
       });
+      watcher.on('error', (err) => {
+        console.warn(`Log watcher error for task ${taskId}:`, err);
+        const current = logWatchers.get(taskId);
+        if (current?.watcher === watcher) {
+          logWatchers.delete(taskId);
+        }
+        try {
+          watcher.close();
+        } catch {
+          // Ignore watcher close races on Windows.
+        }
+      });
 
       logWatchers.set(taskId, { watcher, offset });
       return { success: true };
@@ -1312,7 +1387,11 @@ export function registerSchedulerHandlers(deps: SchedulerDeps): void {
   ipcMain.handle('scheduler:unwatchLogs', async (_event, taskId: string) => {
     const existing = logWatchers.get(taskId);
     if (existing) {
-      existing.watcher.close();
+      try {
+        existing.watcher.close();
+      } catch {
+        // Ignore watcher close races on Windows.
+      }
       logWatchers.delete(taskId);
     }
     return { success: true };

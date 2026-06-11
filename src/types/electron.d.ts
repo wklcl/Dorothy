@@ -300,6 +300,19 @@ export interface ElectronAPI {
   // File system
   fs: {
     listProjects: () => Promise<{ path: string; name: string; lastModified: string }[]>;
+    listFiles: (params: { root: string; maxDepth?: number; limit?: number; query?: string }) => Promise<{ success: boolean; files: string[]; error?: string }>;
+    readTextFile: (params: { filePath: string; maxLines?: number }) => Promise<{ success: boolean; content: string; error?: string }>;
+    writeTextFile: (params: { filePath: string; content: string }) => Promise<{ success: boolean; error?: string }>;
+    findExisting: (params: { paths: string[] }) => Promise<{ success: boolean; paths: string[]; error?: string }>;
+    readFirstTextFile: (params: {
+      paths?: string[];
+      fallbackRoot?: string;
+      fallbackExtensions?: string[];
+      maxDepth?: number;
+      maxLines?: number;
+    }) => Promise<{ success: boolean; path?: string; content: string; error?: string }>;
+    searchFiles: (params: { root: string; query: string; maxDepth?: number; limit?: number }) => Promise<{ success: boolean; files: string[]; error?: string }>;
+    searchFileContents: (params: { root: string; query: string; maxDepth?: number; limit?: number }) => Promise<{ success: boolean; matches: Array<{ path: string; line: number; match: string }>; error?: string }>;
   };
 
   // Claude data
@@ -551,6 +564,8 @@ export interface ElectronAPI {
 
   // Shell operations
   shell: {
+    openPath: (path: string) => Promise<{ success: boolean; error?: string }>;
+    openInCursor?: (path: string) => Promise<{ success: boolean; error?: string }>;
     openTerminal: (params: { cwd: string; command?: string }) => Promise<{ success: boolean }>;
     exec: (params: { command: string; cwd?: string }) => Promise<{ success: boolean; output?: string; error?: string; code?: number }>;
     // Quick terminal PTY

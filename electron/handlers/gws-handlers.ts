@@ -5,6 +5,7 @@ import * as os from 'os';
 import { exec } from 'child_process';
 import { promisify } from 'util';
 import { buildFullPath } from '../utils/path-builder';
+import { findExecutable, withPathEnv } from '../utils/platform';
 import type { AppSettings } from '../types';
 
 const execAsync = promisify(exec);
@@ -76,43 +77,8 @@ function deriveServicesFromScopes(scopes: string[]): Record<string, ServiceAcces
 }
 
 async function findGwsBinary(): Promise<string> {
-  const homeDir = os.homedir();
-  const commonPaths = [
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
-    path.join(homeDir, '.local/bin'),
-  ];
-
-  // Add nvm paths
-  const nvmDir = path.join(homeDir, '.nvm/versions/node');
-  if (fs.existsSync(nvmDir)) {
-    try {
-      const versions = fs.readdirSync(nvmDir);
-      for (const version of versions) {
-        commonPaths.push(path.join(nvmDir, version, 'bin'));
-      }
-    } catch {
-      // Ignore
-    }
-  }
-
-  for (const dir of commonPaths) {
-    const gwsPath = path.join(dir, 'gws');
-    if (fs.existsSync(gwsPath)) {
-      return gwsPath;
-    }
-  }
-
-  try {
-    const { stdout } = await execAsync('which gws', {
-      env: { ...process.env, PATH: `${commonPaths.join(':')}:${process.env.PATH}` },
-    });
-    if (stdout.trim()) return stdout.trim();
-  } catch {
-    // Ignore
-  }
-
-  return '';
+  const detected = await findExecutable('gws');
+  return detected === 'gws' ? findFromPathCommand('gws') : detected;
 }
 
 async function findGcloudBinary(): Promise<string> {
@@ -134,17 +100,18 @@ async function findGcloudBinary(): Promise<string> {
     }
   }
 
-  try {
-    const fullPath = buildFullPath();
-    const { stdout } = await execAsync('which gcloud', {
-      env: { ...process.env, PATH: `${commonPaths.join(':')}:${fullPath}` },
-    });
-    if (stdout.trim()) return stdout.trim();
-  } catch {
-    // Ignore
-  }
+  const detected = await findExecutable('gcloud', commonPaths);
+  return detected === 'gcloud' ? findFromPathCommand('gcloud') : detected;
+}
 
-  return '';
+async function findFromPathCommand(binaryName: string): Promise<string> {
+  try {
+    const lookup = process.platform === 'win32' ? 'where' : 'which';
+    const { stdout } = await execAsync(`${lookup} ${binaryName}`, { timeout: 5000 });
+    return stdout.split(/\r?\n/).map(line => line.trim()).find(Boolean) || '';
+  } catch {
+    return '';
+  }
 }
 
 export function registerGwsHandlers(deps: GwsHandlerDependencies): void {
@@ -178,10 +145,10 @@ export function registerGwsHandlers(deps: GwsHandlerDependencies): void {
       // Include gcloud's directory in PATH so gws can find it
       const gcloudPath = await findGcloudBinary();
       const gcloudDir = gcloudPath ? path.dirname(gcloudPath) : '';
-      const fullPath = [gcloudDir, buildFullPath()].filter(Boolean).join(':');
+      const fullPath = [gcloudDir, buildFullPath()].filter(Boolean).join(path.delimiter);
 
       const { stdout } = await execAsync(`"${gwsPath}" auth status --json`, {
-        env: { ...process.env, PATH: fullPath },
+        env: withPathEnv(process.env, fullPath),
         timeout: 10000,
       });
 

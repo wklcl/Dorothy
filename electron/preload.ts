@@ -188,6 +188,25 @@ contextBridge.exposeInMainWorld('electronAPI', {
   fs: {
     listProjects: () =>
       ipcRenderer.invoke('fs:list-projects'),
+    listFiles: (params: { root: string; maxDepth?: number; limit?: number; query?: string }) =>
+      ipcRenderer.invoke('fs:list-files', params),
+    readTextFile: (params: { filePath: string; maxLines?: number }) =>
+      ipcRenderer.invoke('fs:read-text-file', params),
+    writeTextFile: (params: { filePath: string; content: string }) =>
+      ipcRenderer.invoke('fs:write-text-file', params),
+    findExisting: (params: { paths: string[] }) =>
+      ipcRenderer.invoke('fs:find-existing', params),
+    readFirstTextFile: (params: {
+      paths?: string[];
+      fallbackRoot?: string;
+      fallbackExtensions?: string[];
+      maxDepth?: number;
+      maxLines?: number;
+    }) => ipcRenderer.invoke('fs:read-first-text-file', params),
+    searchFiles: (params: { root: string; query: string; maxDepth?: number; limit?: number }) =>
+      ipcRenderer.invoke('fs:search-files', params),
+    searchFileContents: (params: { root: string; query: string; maxDepth?: number; limit?: number }) =>
+      ipcRenderer.invoke('fs:search-file-contents', params),
   },
 
   // Claude data
@@ -313,6 +332,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Shell operations
   shell: {
+    openPath: (path: string) =>
+      ipcRenderer.invoke('shell:open-path', path),
+    openInCursor: (path: string) =>
+      ipcRenderer.invoke('shell:open-in-cursor', path),
     openTerminal: (params: { cwd: string; command?: string }) =>
       ipcRenderer.invoke('shell:open-terminal', params),
     exec: (params: { command: string; cwd?: string }) =>

@@ -2,11 +2,8 @@ import { ipcMain } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
-import { exec } from 'child_process';
-import { promisify } from 'util';
 import type { AppSettings, CLIPaths } from '../types';
-
-const execAsync = promisify(exec);
+import { findExecutable, getDefaultCliSearchDirs, getPathEnv } from '../utils/platform';
 
 // Shared config file path that MCP can read
 const CLI_PATHS_CONFIG_FILE = path.join(os.homedir(), '.dorothy', 'cli-paths.json');
@@ -36,258 +33,22 @@ async function detectCLIPaths(savedPaths?: Partial<CLIPaths>): Promise<{ claude:
     }
   }
 
-  // Try to get the full interactive shell PATH (includes .zshrc/.bashrc paths)
-  let shellPath = process.env.PATH || '';
-  try {
-    const shell = process.env.SHELL || '/bin/zsh';
-    const { stdout } = await execAsync(`${shell} -ilc 'echo $PATH'`, { timeout: 5000 });
-    if (stdout.trim()) {
-      shellPath = stdout.trim();
-    }
-  } catch {
-    // Fall back to process.env.PATH
-  }
-
-  // Common locations to check
-  const commonPaths = [
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
-    path.join(homeDir, '.local/bin'),
-    path.join(homeDir, 'Library/pnpm'),   // pnpm global bin (macOS)
-    path.join(homeDir, '.yarn/bin'),       // yarn global bin
-  ];
-
-  // Add directories from the shell PATH that aren't already included
-  for (const dir of shellPath.split(':')) {
-    if (dir && !commonPaths.includes(dir)) {
-      commonPaths.push(dir);
-    }
-  }
-
-  // Add nvm paths
-  const nvmDir = path.join(homeDir, '.nvm/versions/node');
-  if (fs.existsSync(nvmDir)) {
-    try {
-      const versions = fs.readdirSync(nvmDir);
-      for (const version of versions) {
-        commonPaths.push(path.join(nvmDir, version, 'bin'));
-      }
-    } catch {
-      // Ignore errors
-    }
-  }
-
-  // Check for claude
-  if (!paths.claude) for (const dir of commonPaths) {
-    const claudePath = path.join(dir, 'claude');
-    if (fs.existsSync(claudePath)) {
-      paths.claude = claudePath;
-      break;
-    }
-  }
-
-  // Try which command for claude
-  if (!paths.claude) {
-    try {
-      const { stdout } = await execAsync('which claude', {
-        env: { ...process.env, PATH: `${commonPaths.join(':')}:${process.env.PATH}` },
-      });
-      if (stdout.trim()) {
-        paths.claude = stdout.trim();
-      }
-    } catch {
-      // Ignore
-    }
-  }
-
-  // Check for codex
-  if (!paths.codex) for (const dir of commonPaths) {
-    const codexPath = path.join(dir, 'codex');
-    if (fs.existsSync(codexPath)) {
-      paths.codex = codexPath;
-      break;
-    }
-  }
-
-  // Try which command for codex
-  if (!paths.codex) {
-    try {
-      const { stdout } = await execAsync('which codex', {
-        env: { ...process.env, PATH: `${commonPaths.join(':')}:${process.env.PATH}` },
-      });
-      if (stdout.trim()) {
-        paths.codex = stdout.trim();
-      }
-    } catch {
-      // Ignore
-    }
-  }
-
-  // Check for gemini
-  if (!paths.gemini) for (const dir of commonPaths) {
-    const geminiPath = path.join(dir, 'gemini');
-    if (fs.existsSync(geminiPath)) {
-      paths.gemini = geminiPath;
-      break;
-    }
-  }
-
-  // Try which command for gemini
-  if (!paths.gemini) {
-    try {
-      const { stdout } = await execAsync('which gemini', {
-        env: { ...process.env, PATH: `${commonPaths.join(':')}:${process.env.PATH}` },
-      });
-      if (stdout.trim()) {
-        paths.gemini = stdout.trim();
-      }
-    } catch {
-      // Ignore
-    }
-  }
-
-  // Check for opencode
-  if (!paths.opencode) for (const dir of commonPaths) {
-    const opencodePath = path.join(dir, 'opencode');
-    if (fs.existsSync(opencodePath)) {
-      paths.opencode = opencodePath;
-      break;
-    }
-  }
-
-  // Try which command for opencode
-  if (!paths.opencode) {
-    try {
-      const { stdout } = await execAsync('which opencode', {
-        env: { ...process.env, PATH: `${commonPaths.join(':')}:${process.env.PATH}` },
-      });
-      if (stdout.trim()) {
-        paths.opencode = stdout.trim();
-      }
-    } catch {
-      // Ignore
-    }
-  }
-
-  // Check for pi
-  if (!paths.pi) for (const dir of commonPaths) {
-    const piPath = path.join(dir, 'pi');
-    if (fs.existsSync(piPath)) {
-      paths.pi = piPath;
-      break;
-    }
-  }
-
-  // Try which command for pi
-  if (!paths.pi) {
-    try {
-      const { stdout } = await execAsync('which pi', {
-        env: { ...process.env, PATH: `${commonPaths.join(':')}:${process.env.PATH}` },
-      });
-      if (stdout.trim()) {
-        paths.pi = stdout.trim();
-      }
-    } catch {
-      // Ignore
-    }
-  }
-
-  // Check for gws
-  if (!paths.gws) for (const dir of commonPaths) {
-    const gwsPath = path.join(dir, 'gws');
-    if (fs.existsSync(gwsPath)) {
-      paths.gws = gwsPath;
-      break;
-    }
-  }
-
-  // Try which command for gws
-  if (!paths.gws) {
-    try {
-      const { stdout } = await execAsync('which gws', {
-        env: { ...process.env, PATH: `${commonPaths.join(':')}:${process.env.PATH}` },
-      });
-      if (stdout.trim()) {
-        paths.gws = stdout.trim();
-      }
-    } catch {
-      // Ignore
-    }
-  }
-
-  // Check for gcloud (also check gcloud-specific install locations)
+  const commonPaths = getDefaultCliSearchDirs(homeDir);
   const gcloudPaths = [
     ...commonPaths,
     '/opt/homebrew/share/google-cloud-sdk/bin',
     '/usr/local/Caskroom/google-cloud-sdk/latest/google-cloud-sdk/bin',
     path.join(homeDir, 'google-cloud-sdk/bin'),
   ];
-  if (!paths.gcloud) for (const dir of gcloudPaths) {
-    const gcloudPath = path.join(dir, 'gcloud');
-    if (fs.existsSync(gcloudPath)) {
-      paths.gcloud = gcloudPath;
-      break;
+
+  const cliKeys = ['claude', 'codex', 'gemini', 'opencode', 'pi', 'gws', 'gh', 'node'] as const;
+  for (const key of cliKeys) {
+    if (!paths[key]) {
+      paths[key] = await findExecutable(key, commonPaths);
     }
   }
-
-  // Try which command for gcloud
   if (!paths.gcloud) {
-    try {
-      const { stdout } = await execAsync('which gcloud', {
-        env: { ...process.env, PATH: `${gcloudPaths.join(':')}:${process.env.PATH}` },
-      });
-      if (stdout.trim()) {
-        paths.gcloud = stdout.trim();
-      }
-    } catch {
-      // Ignore
-    }
-  }
-
-  // Check for gh
-  if (!paths.gh) for (const dir of ['/opt/homebrew/bin', '/usr/local/bin']) {
-    const ghPath = path.join(dir, 'gh');
-    if (fs.existsSync(ghPath)) {
-      paths.gh = ghPath;
-      break;
-    }
-  }
-
-  // Try which command for gh
-  if (!paths.gh) {
-    try {
-      const { stdout } = await execAsync('which gh', {
-        env: { ...process.env, PATH: `${commonPaths.join(':')}:${process.env.PATH}` },
-      });
-      if (stdout.trim()) {
-        paths.gh = stdout.trim();
-      }
-    } catch {
-      // Ignore
-    }
-  }
-
-  // Check for node
-  if (!paths.node) for (const dir of commonPaths) {
-    const nodePath = path.join(dir, 'node');
-    if (fs.existsSync(nodePath)) {
-      paths.node = nodePath;
-      break;
-    }
-  }
-
-  // Try which command for node
-  if (!paths.node) {
-    try {
-      const { stdout } = await execAsync('which node', {
-        env: { ...process.env, PATH: `${commonPaths.join(':')}:${process.env.PATH}` },
-      });
-      if (stdout.trim()) {
-        paths.node = stdout.trim();
-      }
-    } catch {
-      // Ignore
-    }
+    paths.gcloud = await findExecutable('gcloud', gcloudPaths);
   }
 
   return paths;
@@ -329,12 +90,12 @@ function saveCLIPathsConfig(paths: CLIPaths): void {
   const allPaths = [...new Set([
     ...paths.additionalPaths,
     ...defaultPaths,
-    ...(process.env.PATH || '').split(':'),
+    ...getPathEnv().split(path.delimiter),
   ])];
 
   const config = {
     ...paths,
-    fullPath: allPaths.join(':'),
+    fullPath: allPaths.join(path.delimiter),
     updatedAt: new Date().toISOString(),
   };
 
@@ -435,7 +196,7 @@ export function getCLIPathsConfig(): CLIPaths & { fullPath: string } {
     gh: '',
     node: '',
     additionalPaths: [],
-    fullPath: [...new Set([...defaultPaths, ...(process.env.PATH || '').split(':')])].join(':'),
+    fullPath: [...new Set([...defaultPaths, ...getPathEnv().split(path.delimiter)])].join(path.delimiter),
   };
 }
 

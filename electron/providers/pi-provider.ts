@@ -1,6 +1,7 @@
 import * as os from 'os';
 import * as path from 'path';
 import * as fs from 'fs';
+import { commandPath, shellQuote } from '../utils/platform';
 import type { AppSettings } from '../types';
 import type {
   CLIProvider,
@@ -32,21 +33,21 @@ export class PiProvider implements CLIProvider {
   }
 
   buildInteractiveCommand(params: InteractiveCommandParams): string {
-    let command = `'${params.binaryPath.replace(/'/g, "'\\''")}'`;
+    let command = commandPath(params.binaryPath);
 
     // For interactive PTY sessions, launch the TUI (no subcommand).
     if (params.model && params.model !== 'default') {
       if (!/^[a-zA-Z0-9._:\/-]+$/.test(params.model)) {
         throw new Error('Invalid model name');
       }
-      command += ` --model '${params.model}'`;
+      command += ` --model ${shellQuote(params.model)}`;
     }
 
     return command;
   }
 
   buildScheduledCommand(params: ScheduledCommandParams): string {
-    let command = `"${params.binaryPath}"`;
+    let command = commandPath(params.binaryPath);
 
     // Pi uses -p for print mode (non-interactive)
     command += ' -p';
@@ -55,14 +56,13 @@ export class PiProvider implements CLIProvider {
       command += ' --mode json';
     }
 
-    const escaped = params.prompt.replace(/'/g, "'\\''");
-    command += ` '${escaped}'`;
+    command += ` ${shellQuote(params.prompt)}`;
 
     return command;
   }
 
   buildOneShotCommand(params: OneShotCommandParams): string {
-    let command = `'${params.binaryPath.replace(/'/g, "'\\''")}'`;
+    let command = commandPath(params.binaryPath);
 
     command += ' -p';
 
@@ -70,8 +70,7 @@ export class PiProvider implements CLIProvider {
       command += ` --model ${params.model}`;
     }
 
-    const escaped = params.prompt.replace(/'/g, "'\\''");
-    command += ` '${escaped}'`;
+    command += ` ${shellQuote(params.prompt)}`;
 
     return command;
   }

@@ -2,6 +2,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as fs from 'fs';
 import { execSync } from 'child_process';
+import { commandPath, shellQuote } from '../utils/platform';
 import type { AppSettings } from '../types';
 import type {
   CLIProvider,
@@ -32,14 +33,14 @@ export class GeminiProvider implements CLIProvider {
   }
 
   buildInteractiveCommand(params: InteractiveCommandParams): string {
-    let command = `'${params.binaryPath.replace(/'/g, "'\\''")}'`;
+    let command = commandPath(params.binaryPath);
 
     // Model (Gemini uses -m flag)
     if (params.model) {
       if (!/^[a-zA-Z0-9._:/-]+$/.test(params.model)) {
         throw new Error('Invalid model name');
       }
-      command += ` -m '${params.model}'`;
+      command += ` -m ${shellQuote(params.model)}`;
     }
 
     // Debug mode (Gemini equivalent of verbose)
@@ -51,22 +52,20 @@ export class GeminiProvider implements CLIProvider {
 
     // Secondary project (Gemini uses --include-directories)
     if (params.secondaryProjectPath) {
-      const escaped = params.secondaryProjectPath.replace(/'/g, "'\\''");
-      command += ` --include-directories '${escaped}'`;
+      command += ` --include-directories ${shellQuote(params.secondaryProjectPath)}`;
     }
 
     // Obsidian vaults (read-only access)
     if (params.obsidianVaultPaths) {
       for (const vp of params.obsidianVaultPaths) {
         if (fs.existsSync(vp)) {
-          const escaped = vp.replace(/'/g, "'\\''");
-          command += ` --include-directories '${escaped}'`;
+          command += ` --include-directories ${shellQuote(vp)}`;
         }
       }
     }
 
     // Include Dorothy directory
-    command += ` --include-directories '${os.homedir()}/.dorothy'`;
+    command += ` --include-directories ${shellQuote(path.join(os.homedir(), '.dorothy'))}`;
 
     // Prompt with skills directive
     let finalPrompt = params.prompt;
@@ -76,15 +75,14 @@ export class GeminiProvider implements CLIProvider {
     }
 
     if (finalPrompt) {
-      const escaped = finalPrompt.replace(/'/g, "'\\''");
-      command += ` '${escaped}'`;
+      command += ` ${shellQuote(finalPrompt)}`;
     }
 
     return command;
   }
 
   buildScheduledCommand(params: ScheduledCommandParams): string {
-    let command = `"${params.binaryPath}"`;
+    let command = commandPath(params.binaryPath);
 
     // Gemini has no skip-permissions flag
 
@@ -96,16 +94,15 @@ export class GeminiProvider implements CLIProvider {
       command += ' --debug';
     }
 
-    command += ` --include-directories "${os.homedir()}/.dorothy"`;
+    command += ` --include-directories ${shellQuote(path.join(os.homedir(), '.dorothy'))}`;
 
-    const escaped = params.prompt.replace(/'/g, "'\\''");
-    command += ` -p '${escaped}'`;
+    command += ` -p ${shellQuote(params.prompt)}`;
 
     return command;
   }
 
   buildOneShotCommand(params: OneShotCommandParams): string {
-    let command = `'${params.binaryPath.replace(/'/g, "'\\''")}'`;
+    let command = commandPath(params.binaryPath);
 
     command += ' -p';
 
@@ -113,8 +110,7 @@ export class GeminiProvider implements CLIProvider {
       command += ` -m ${params.model}`;
     }
 
-    const escaped = params.prompt.replace(/'/g, "'\\''");
-    command += ` '${escaped}'`;
+    command += ` ${shellQuote(params.prompt)}`;
 
     return command;
   }

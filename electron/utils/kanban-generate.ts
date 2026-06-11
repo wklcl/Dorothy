@@ -1,5 +1,6 @@
-import { exec } from 'child_process';
+import { spawn } from 'child_process';
 import { buildFullPath } from './path-builder';
+import { getLoginShell, getShellCommandArgs, withPathEnv } from './platform';
 import { getProvider } from '../providers';
 
 interface GeneratedTask {
@@ -52,16 +53,30 @@ IMPORTANT: Respond with ONLY the JSON object, no markdown, no explanation, just 
 
   try {
     const claudeResult = await new Promise<string>((resolve, reject) => {
-      exec(command, {
-        env: { ...process.env, PATH: fullPath },
-        timeout: 30000, // 30 second timeout
-        maxBuffer: 1024 * 1024,
-      }, (error, stdout, stderr) => {
-        if (error) {
-          console.error('[Kanban] Claude CLI error:', stderr || error.message);
-          reject(error);
-        } else {
+      const proc = spawn(getLoginShell(), getShellCommandArgs(command), {
+        env: withPathEnv(process.env, fullPath),
+        windowsHide: true,
+      });
+      let stdout = '';
+      let stderr = '';
+      const timeout = setTimeout(() => {
+        proc.kill();
+        reject(new Error('Claude CLI timed out'));
+      }, 30000);
+
+      proc.stdout.on('data', (data) => { stdout += data; });
+      proc.stderr.on('data', (data) => { stderr += data; });
+      proc.on('error', (error) => {
+        clearTimeout(timeout);
+        reject(error);
+      });
+      proc.on('close', (code) => {
+        clearTimeout(timeout);
+        if (code === 0) {
           resolve(stdout.trim());
+        } else {
+          console.error('[Kanban] Claude CLI error:', stderr);
+          reject(new Error(`Claude CLI exited with code ${code}`));
         }
       });
     });

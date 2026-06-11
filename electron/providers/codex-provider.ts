@@ -2,6 +2,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as fs from 'fs';
 import { execSync } from 'child_process';
+import { commandPath, shellQuote } from '../utils/platform';
 import type { AppSettings } from '../types';
 import type {
   CLIProvider,
@@ -32,14 +33,14 @@ export class CodexProvider implements CLIProvider {
   }
 
   buildInteractiveCommand(params: InteractiveCommandParams): string {
-    let command = `'${params.binaryPath.replace(/'/g, "'\\''")}'`;
+    let command = commandPath(params.binaryPath);
 
     // Model
     if (params.model) {
       if (!/^[a-zA-Z0-9._:/-]+$/.test(params.model)) {
         throw new Error('Invalid model name');
       }
-      command += ` --model '${params.model}'`;
+      command += ` --model ${shellQuote(params.model)}`;
     }
 
     // Skip permissions (Codex uses --full-auto)
@@ -49,16 +50,14 @@ export class CodexProvider implements CLIProvider {
 
     // Secondary project
     if (params.secondaryProjectPath) {
-      const escaped = params.secondaryProjectPath.replace(/'/g, "'\\''");
-      command += ` --add-dir '${escaped}'`;
+      command += ` --add-dir ${shellQuote(params.secondaryProjectPath)}`;
     }
 
     // Obsidian vaults (read-only access)
     if (params.obsidianVaultPaths) {
       for (const vp of params.obsidianVaultPaths) {
         if (fs.existsSync(vp)) {
-          const escaped = vp.replace(/'/g, "'\\''");
-          command += ` --add-dir '${escaped}'`;
+          command += ` --add-dir ${shellQuote(vp)}`;
         }
       }
     }
@@ -71,15 +70,14 @@ export class CodexProvider implements CLIProvider {
     }
 
     if (finalPrompt) {
-      const escaped = finalPrompt.replace(/'/g, "'\\''");
-      command += ` '${escaped}'`;
+      command += ` ${shellQuote(finalPrompt)}`;
     }
 
     return command;
   }
 
   buildScheduledCommand(params: ScheduledCommandParams): string {
-    let command = `"${params.binaryPath}"`;
+    let command = commandPath(params.binaryPath);
 
     if (params.autonomous) {
       command += ' --full-auto';
@@ -89,21 +87,19 @@ export class CodexProvider implements CLIProvider {
       command += ' --json';
     }
 
-    const escaped = params.prompt.replace(/'/g, "'\\''");
-    command += ` exec '${escaped}'`;
+    command += ` exec ${shellQuote(params.prompt)}`;
 
     return command;
   }
 
   buildOneShotCommand(params: OneShotCommandParams): string {
-    let command = `'${params.binaryPath.replace(/'/g, "'\\''")}'`;
+    let command = commandPath(params.binaryPath);
 
     if (params.model) {
       command += ` --model ${params.model}`;
     }
 
-    const escaped = params.prompt.replace(/'/g, "'\\''");
-    command += ` exec '${escaped}'`;
+    command += ` exec ${shellQuote(params.prompt)}`;
 
     return command;
   }

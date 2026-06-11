@@ -21,6 +21,16 @@ import { getProvider, getAllProviders } from '../providers';
 import { writeProgrammaticInput } from '../core/pty-manager';
 import { extractStatusLine } from '../utils/ansi';
 import { scheduleTick } from '../utils/agents-tick';
+import {
+  buildChangeDirectoryCommand,
+  getInteractiveShellArgs,
+  getLoginShell,
+  getShellCommandArgs,
+  findExecutable,
+  isWindows,
+  shellQuote,
+  withPathEnv,
+} from '../utils/platform';
 
 /**
  * Normalize a JIRA domain value to a full hostname.
@@ -133,9 +143,9 @@ function registerPtyHandlers(deps: IpcHandlerDependencies): void {
   // Create a new PTY terminal
   ipcMain.handle('pty:create', async (_event, { cwd, cols, rows }: { cwd?: string; cols?: number; rows?: number }) => {
     const id = uuidv4();
-    const shell = process.env.SHELL || '/bin/zsh';
+    const shell = getLoginShell();
 
-    const ptyProcess = pty.spawn(shell, ['-l'], {
+    const ptyProcess = pty.spawn(shell, getInteractiveShellArgs(), {
       name: 'xterm-256color',
       cols: cols || 80,
       rows: rows || 24,
@@ -224,7 +234,7 @@ function registerAgentHandlers(deps: IpcHandlerDependencies): void {
     obsidianVaultPaths?: string[];
   }) => {
     const id = uuidv4();
-    const shell = '/bin/bash';
+    const shell = getLoginShell();
 
     // Validate effort against allowed values to prevent shell injection
     const VALID_EFFORTS: AgentEffort[] = ['low', 'medium', 'high'];
@@ -269,17 +279,17 @@ function registerAgentHandlers(deps: IpcHandlerDependencies): void {
           console.log(`Worktree already exists at ${worktreePath}, reusing it`);
         } else {
           // Create the worktree with a new branch
-          const { execSync } = await import('child_process');
+          const { execFileSync } = await import('child_process');
 
           // Check if branch already exists
           try {
-            execSync(`git rev-parse --verify '${branchName}'`, { cwd, stdio: 'pipe' });
+            execFileSync('git', ['rev-parse', '--verify', branchName], { cwd, stdio: 'pipe' });
             // Branch exists, create worktree using existing branch
-            execSync(`git worktree add '${worktreePath}' '${branchName}'`, { cwd, stdio: 'pipe' });
+            execFileSync('git', ['worktree', 'add', worktreePath, branchName], { cwd, stdio: 'pipe' });
 
           } catch {
             // Branch doesn't exist, create worktree with new branch
-            execSync(`git worktree add -b '${branchName}' '${worktreePath}'`, { cwd, stdio: 'pipe' });
+            execFileSync('git', ['worktree', 'add', '-b', branchName, worktreePath], { cwd, stdio: 'pipe' });
           
           }
         }
@@ -325,16 +335,19 @@ function registerAgentHandlers(deps: IpcHandlerDependencies): void {
 
     let ptyProcess: pty.IPty;
     try {
-      ptyProcess = pty.spawn(shell, ['-l'], {
+      const env = withPathEnv(
+        {
+          ...cleanEnv,
+          ...providerEnvVars,
+        },
+        fullPath,
+      );
+      ptyProcess = pty.spawn(shell, getInteractiveShellArgs(), {
         name: 'xterm-256color',
         cols: 120,
         rows: 30,
         cwd,
-        env: {
-          ...cleanEnv,
-          PATH: fullPath,
-          ...providerEnvVars,
-        },
+        env,
       });
       console.log(`PTY created successfully for agent ${id}, PID: ${ptyProcess.pid}`);
     } catch (err) {
@@ -509,14 +522,9 @@ function registerAgentHandlers(deps: IpcHandlerDependencies): void {
       // Local provider uses Claude provider env vars + Tasmania env vars
       const localProviderEnvVars = getProvider('claude').getPtyEnvVars(agent.id, agent.projectPath, agent.skills);
 
-      const newPty = pty.spawn('/bin/bash', ['-l'], {
-        name: 'xterm-256color',
-        cols: 120,
-        rows: 30,
-        cwd,
-        env: {
+      const newPtyEnv = withPathEnv(
+        {
           ...cleanEnvLocal,
-          PATH: fullPathForLocal,
           ...localProviderEnvVars,
           // Tasmania-specific env vars:
           // - ANTHROPIC_BASE_URL without /v1 (SDK appends /v1/messages)
@@ -525,6 +533,15 @@ function registerAgentHandlers(deps: IpcHandlerDependencies): void {
           ANTHROPIC_MODEL: model,
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
         },
+        fullPathForLocal,
+      );
+
+      const newPty = pty.spawn(getLoginShell(), getInteractiveShellArgs(), {
+        name: 'xterm-256color',
+        cols: 120,
+        rows: 30,
+        cwd,
+        env: newPtyEnv,
       });
 
       const newPtyId = uuidv4();
@@ -647,8 +664,8 @@ function registerAgentHandlers(deps: IpcHandlerDependencies): void {
     scheduleTick();
 
     // First cd to the appropriate directory (worktree if exists, otherwise project), then run claude
-    const workingPath = (agent.worktreePath || agent.projectPath).replace(/'/g, "'\\''");
-    const fullCommand = `cd '${workingPath}' && ${command}`;
+    const workingPath = agent.worktreePath || agent.projectPath;
+    const fullCommand = buildChangeDirectoryCommand(workingPath, command);
 
     // Wait for the shell to initialize before writing the command.
     // A freshly-spawned PTY needs time for bash to start up (~200ms).
@@ -767,12 +784,12 @@ function registerAgentHandlers(deps: IpcHandlerDependencies): void {
             fs.mkdirSync(worktreesDir, { recursive: true });
           }
           if (!fs.existsSync(worktreePath)) {
-            const { execSync } = await import('child_process');
+            const { execFileSync } = await import('child_process');
             try {
-              execSync(`git rev-parse --verify '${branchName}'`, { cwd: agent.projectPath, stdio: 'pipe' });
-              execSync(`git worktree add '${worktreePath}' '${branchName}'`, { cwd: agent.projectPath, stdio: 'pipe' });
+              execFileSync('git', ['rev-parse', '--verify', branchName], { cwd: agent.projectPath, stdio: 'pipe' });
+              execFileSync('git', ['worktree', 'add', worktreePath, branchName], { cwd: agent.projectPath, stdio: 'pipe' });
             } catch {
-              execSync(`git worktree add -b '${branchName}' '${worktreePath}'`, { cwd: agent.projectPath, stdio: 'pipe' });
+              execFileSync('git', ['worktree', 'add', '-b', branchName, worktreePath], { cwd: agent.projectPath, stdio: 'pipe' });
             }
           }
           agent.worktreePath = worktreePath;
@@ -835,9 +852,9 @@ function registerAgentHandlers(deps: IpcHandlerDependencies): void {
     // Clean up worktree if it exists
     if (agent?.worktreePath && agent?.branchName) {
       try {
-        const { execSync } = await import('child_process');
+        const { execFileSync } = await import('child_process');
         console.log(`Removing worktree at ${agent.worktreePath}`);
-        execSync(`git worktree remove '${agent.worktreePath}' --force`, { cwd: agent.projectPath, stdio: 'pipe' });
+        execFileSync('git', ['worktree', 'remove', agent.worktreePath, '--force'], { cwd: agent.projectPath, stdio: 'pipe' });
         console.log(`Worktree removed successfully`);
       } catch (err) {
         console.warn(`Failed to remove worktree:`, err);
@@ -939,12 +956,12 @@ function registerSkillHandlers(deps: IpcHandlerDependencies): void {
     }
 
     const fullPath = buildFullPath();
-    const ptyProcess = pty.spawn('npx', npxArgs, {
+    const ptyProcess = pty.spawn(isWindows ? 'npx.cmd' : 'npx', npxArgs, {
       name: 'xterm-256color',
       cols: cols || 80,
       rows: rows || 24,
       cwd: os.homedir(),
-      env: { ...process.env, PATH: fullPath } as { [key: string]: string },
+      env: withPathEnv(process.env, fullPath) as { [key: string]: string },
     });
 
     skillPtyProcesses.set(id, ptyProcess);
@@ -1119,24 +1136,22 @@ function registerPluginHandlers(deps: IpcHandlerDependencies): void {
   // contain broken completions like compdef from other tools)
   ipcMain.handle('plugin:install-start', async (_event, { command, cols, rows }: { command: string; cols?: number; rows?: number }) => {
     const id = uuidv4();
-    const shell = process.env.SHELL || '/bin/zsh';
+    const shell = getLoginShell();
 
     // If the command starts with /, it's a Claude CLI slash command - prefix with 'claude'
-    const finalCommand = command.startsWith('/') ? `claude "${command}"` : command;
+    const finalCommand = command.startsWith('/') ? `claude ${shellQuote(command)}` : command;
     const fullPath = buildFullPath();
 
     // Use -c to run the command directly, skipping rc files to avoid
     // compdef/completion errors from the user's shell config
-    const shellArgs = shell.endsWith('zsh')
-      ? ['--no-rcs', '-c', finalCommand]
-      : ['-c', finalCommand];
+    const shellArgs = getShellCommandArgs(finalCommand, { skipProfile: true });
 
     const ptyProcess = pty.spawn(shell, shellArgs, {
       name: 'xterm-256color',
       cols: cols || 80,
       rows: rows || 24,
       cwd: os.homedir(),
-      env: { ...process.env, PATH: fullPath } as { [key: string]: string },
+      env: withPathEnv(process.env, fullPath) as { [key: string]: string },
     });
 
     pluginPtyProcesses.set(id, ptyProcess);
@@ -1732,6 +1747,83 @@ function registerUpdateHandlers(): void {
 
 function registerFileSystemHandlers(deps: IpcHandlerDependencies): void {
   const { getMainWindow } = deps;
+  const ignoredFileTreeDirs = new Set([
+    'node_modules',
+    '.git',
+    'dist',
+    '.next',
+    '__pycache__',
+  ]);
+  const searchableExtensions = new Set(['.ts', '.tsx', '.js', '.jsx', '.json', '.css', '.md']);
+
+  const expandHomePath = (filePath: string): string => {
+    if (filePath === '~') return os.homedir();
+    if (filePath.startsWith(`~${path.sep}`) || filePath.startsWith('~/') || filePath.startsWith('~\\')) {
+      return path.join(os.homedir(), filePath.slice(2));
+    }
+    return filePath;
+  };
+
+  const resolveFsPath = (filePath: string): string => path.resolve(expandHomePath(filePath));
+  const toRelativeDisplayPath = (root: string, filePath: string): string =>
+    path.relative(root, filePath).split(path.sep).join('/');
+
+  const isIgnoredRelativePath = (relativePath: string): boolean =>
+    relativePath.split(/[\\/]+/).some((part) => ignoredFileTreeDirs.has(part));
+
+  const walkFiles = (
+    rootPath: string,
+    options: { maxDepth: number; limit: number; query?: string; extensions?: string[] },
+  ): string[] => {
+    const root = resolveFsPath(rootPath);
+    if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) return [];
+
+    const query = options.query?.toLowerCase();
+    const extensions = options.extensions
+      ? new Set(options.extensions.map((ext) => ext.startsWith('.') ? ext.toLowerCase() : `.${ext.toLowerCase()}`))
+      : null;
+    const files: string[] = [];
+    const stack: Array<{ dir: string; depth: number }> = [{ dir: root, depth: 0 }];
+
+    while (stack.length > 0 && files.length < options.limit) {
+      const current = stack.pop()!;
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(current.dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        if (files.length >= options.limit) break;
+        const fullPath = path.join(current.dir, entry.name);
+        const relativePath = toRelativeDisplayPath(root, fullPath);
+        if (isIgnoredRelativePath(relativePath)) continue;
+
+        const nextDepth = current.depth + 1;
+        if (entry.isDirectory()) {
+          if (nextDepth < options.maxDepth) {
+            stack.push({ dir: fullPath, depth: nextDepth });
+          }
+          continue;
+        }
+
+        if (!entry.isFile() || nextDepth > options.maxDepth) continue;
+        if (extensions && !extensions.has(path.extname(entry.name).toLowerCase())) continue;
+        if (query && !relativePath.toLowerCase().includes(query)) continue;
+        files.push(relativePath);
+      }
+    }
+
+    return files.sort((a, b) => a.localeCompare(b)).slice(0, options.limit);
+  };
+
+  const readTextFile = (filePath: string, maxLines?: number): string => {
+    const content = fs.readFileSync(resolveFsPath(filePath), 'utf-8');
+    if (!maxLines || maxLines <= 0) return content;
+    return content.split(/\r?\n/).slice(0, maxLines).join('\n');
+  };
 
   ipcMain.handle('fs:list-projects', async () => {
     try {
@@ -1758,6 +1850,138 @@ function registerFileSystemHandlers(deps: IpcHandlerDependencies): void {
     } catch (err) {
       console.error('Failed to list projects:', err);
       return [];
+    }
+  });
+
+  ipcMain.handle('fs:list-files', async (_event, params: { root: string; maxDepth?: number; limit?: number; query?: string }) => {
+    try {
+      const files = walkFiles(params.root, {
+        maxDepth: params.maxDepth ?? 3,
+        limit: params.limit ?? 300,
+        query: params.query,
+      });
+      return { success: true, files };
+    } catch (err) {
+      return { success: false, files: [], error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle('fs:read-text-file', async (_event, params: { filePath: string; maxLines?: number }) => {
+    try {
+      return { success: true, content: readTextFile(params.filePath, params.maxLines) };
+    } catch (err) {
+      return { success: false, content: '', error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle('fs:write-text-file', async (_event, params: { filePath: string; content: string }) => {
+    try {
+      const filePath = resolveFsPath(params.filePath);
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      fs.writeFileSync(filePath, params.content, 'utf-8');
+      return { success: true };
+    } catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle('fs:find-existing', async (_event, params: { paths: string[] }) => {
+    try {
+      const paths = params.paths
+        .map(resolveFsPath)
+        .filter((candidate) => fs.existsSync(candidate) && fs.statSync(candidate).isFile());
+      return { success: true, paths };
+    } catch (err) {
+      return { success: false, paths: [], error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle('fs:read-first-text-file', async (_event, params: {
+    paths?: string[];
+    fallbackRoot?: string;
+    fallbackExtensions?: string[];
+    maxDepth?: number;
+    maxLines?: number;
+  }) => {
+    try {
+      const candidates = (params.paths ?? [])
+        .map(resolveFsPath)
+        .filter((candidate) => fs.existsSync(candidate) && fs.statSync(candidate).isFile());
+      if (candidates.length === 0 && params.fallbackRoot) {
+        const [first] = walkFiles(params.fallbackRoot, {
+          maxDepth: params.maxDepth ?? 2,
+          limit: 1,
+          extensions: params.fallbackExtensions ?? ['.md'],
+        });
+        if (first) candidates.push(path.join(resolveFsPath(params.fallbackRoot), first));
+      }
+      if (candidates.length === 0) {
+        return { success: true, content: '', path: undefined };
+      }
+      const filePath = candidates[0];
+      return { success: true, path: filePath, content: readTextFile(filePath, params.maxLines) };
+    } catch (err) {
+      return { success: false, content: '', error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle('fs:search-files', async (_event, params: { root: string; query: string; maxDepth?: number; limit?: number }) => {
+    try {
+      const files = walkFiles(params.root, {
+        maxDepth: params.maxDepth ?? 5,
+        limit: params.limit ?? 50,
+        query: params.query,
+      });
+      return { success: true, files };
+    } catch (err) {
+      return { success: false, files: [], error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle('fs:search-file-contents', async (_event, params: { root: string; query: string; maxDepth?: number; limit?: number }) => {
+    try {
+      const query = params.query.toLowerCase();
+      const files = walkFiles(params.root, {
+        maxDepth: params.maxDepth ?? 5,
+        limit: 1000,
+        extensions: Array.from(searchableExtensions),
+      });
+      const root = resolveFsPath(params.root);
+      const matches: Array<{ path: string; line: number; match: string }> = [];
+      const limit = params.limit ?? 50;
+
+      for (const relativePath of files) {
+        if (matches.length >= limit) break;
+        const fullPath = path.join(root, relativePath);
+        let stat: fs.Stats;
+        try {
+          stat = fs.statSync(fullPath);
+        } catch {
+          continue;
+        }
+        if (stat.size > 1024 * 1024) continue;
+
+        let lines: string[];
+        try {
+          lines = fs.readFileSync(fullPath, 'utf-8').split(/\r?\n/);
+        } catch {
+          continue;
+        }
+
+        for (let index = 0; index < lines.length && matches.length < limit; index++) {
+          const line = lines[index];
+          if (!line.toLowerCase().includes(query)) continue;
+          matches.push({
+            path: relativePath,
+            line: index + 1,
+            match: line.trim().slice(0, 100),
+          });
+        }
+      }
+
+      return { success: true, matches };
+    } catch (err) {
+      return { success: false, matches: [], error: err instanceof Error ? err.message : String(err) };
     }
   });
 
@@ -1992,9 +2216,58 @@ function registerTasmaniaHandlers(deps: IpcHandlerDependencies): void {
 function registerShellHandlers(deps: IpcHandlerDependencies): void {
   const { quickPtyProcesses, getMainWindow } = deps;
 
+  ipcMain.handle('shell:open-path', async (_event, targetPath: string) => {
+    const error = await shell.openPath(targetPath);
+    return error ? { success: false, error } : { success: true };
+  });
+
+  ipcMain.handle('shell:open-in-cursor', async (_event, targetPath: string) => {
+    const { spawn } = await import('child_process');
+    const spawnDetached = (command: string, args: string[]) =>
+      new Promise<void>((resolve, reject) => {
+        const proc = spawn(command, args, {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+        proc.once('error', reject);
+        proc.once('spawn', () => {
+          proc.unref();
+          resolve();
+        });
+      });
+
+    try {
+      if (process.platform === 'darwin') {
+        await spawnDetached('open', ['-a', 'Cursor', targetPath]);
+      } else {
+        await spawnDetached(await findExecutable('cursor'), [targetPath]);
+      }
+      return { success: true };
+    } catch (err) {
+      const fallbackError = await shell.openPath(targetPath);
+      if (!fallbackError) return { success: true };
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : fallbackError,
+      };
+    }
+  });
+
   // Open in external terminal
   ipcMain.handle('shell:open-terminal', async (_event, { cwd, command }: { cwd: string; command?: string }) => {
-    const shell = process.env.SHELL || '/bin/zsh';
+    if (isWindows) {
+      const { spawn } = await import('child_process');
+      const terminalCommand = buildChangeDirectoryCommand(cwd, command || '');
+      spawn('cmd.exe', ['/c', 'start', 'Dorothy', 'powershell.exe', '-NoExit', '-NoLogo', '-Command', terminalCommand], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: false,
+      }).unref();
+      return { success: true };
+    }
+
+    const shell = getLoginShell();
     const escapedCwd = cwd.replace(/'/g, "'\\''");
     const script = command
       ? `tell application "Terminal" to do script "cd '${escapedCwd}' && ${command}"`
@@ -2018,8 +2291,8 @@ function registerShellHandlers(deps: IpcHandlerDependencies): void {
   // Execute arbitrary command (uses PTY)
   ipcMain.handle('shell:exec', async (_event, { command, cwd }: { command: string; cwd?: string }) => {
     return new Promise((resolve) => {
-      const shell = process.env.SHELL || '/bin/zsh';
-      const ptyProcess = pty.spawn(shell, ['-l', '-c', command], {
+      const shell = getLoginShell();
+      const ptyProcess = pty.spawn(shell, getShellCommandArgs(command), {
         name: 'xterm-256color',
         cols: 80,
         rows: 24,
@@ -2046,9 +2319,9 @@ function registerShellHandlers(deps: IpcHandlerDependencies): void {
   // Start a new quick terminal PTY
   ipcMain.handle('shell:startPty', async (_event, { cwd, cols, rows }: { cwd?: string; cols?: number; rows?: number }) => {
     const id = uuidv4();
-    const shell = process.env.SHELL || '/bin/zsh';
+    const shell = getLoginShell();
 
-    const ptyProcess = pty.spawn(shell, ['-l'], {
+    const ptyProcess = pty.spawn(shell, getInteractiveShellArgs(), {
       name: 'xterm-256color',
       cols: cols || 80,
       rows: rows || 24,

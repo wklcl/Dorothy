@@ -118,6 +118,16 @@ import {
   ensureDorothyClaudeMd,
   migrateFromClaudeManager,
 } from './utils';
+import { buildFullPath } from './utils/path-builder';
+import {
+  buildChangeDirectoryCommand,
+  commandPath,
+  createTempCommandScript,
+  getInteractiveShellArgs,
+  getLoginShell,
+  shellQuote,
+  withPathEnv,
+} from './utils/platform';
 
 // ============== App Settings Management ==============
 
@@ -442,7 +452,7 @@ app.whenReady().then(async () => {
       const pty = await import('node-pty');
 
       const id = uuidv4();
-      const shell = process.env.SHELL || '/bin/zsh';
+      const shell = getLoginShell();
       let cwd = config.projectPath;
 
       if (!fs.existsSync(cwd)) {
@@ -451,18 +461,23 @@ app.whenReady().then(async () => {
 
       // Always include world-builder skill
       const allSkills = [...new Set([...config.skills, 'world-builder'])];
-
-      const ptyProcess = pty.spawn(shell, ['-l'], {
-        name: 'xterm-256color',
-        cols: 120,
-        rows: 30,
-        cwd,
-        env: {
+      const fullPath = buildFullPath();
+      const env = withPathEnv(
+        {
           ...process.env as { [key: string]: string },
           CLAUDE_SKILLS: allSkills.join(','),
           CLAUDE_AGENT_ID: id,
           CLAUDE_PROJECT_PATH: config.projectPath,
         },
+        fullPath,
+      );
+
+      const ptyProcess = pty.spawn(shell, getInteractiveShellArgs(), {
+        name: 'xterm-256color',
+        cols: 120,
+        rows: 30,
+        cwd,
+        env,
       });
 
       const ptyId = uuidv4();
@@ -549,7 +564,7 @@ app.whenReady().then(async () => {
       if (!ptyProcess) throw new Error('PTY not found');
 
       // Build Claude command - always use dangerous mode for kanban tasks
-      let command = 'claude --dangerously-skip-permissions';
+      let command = `${commandPath('claude')} --dangerously-skip-permissions`;
       if (appSettings.verboseModeEnabled) {
         command += ' --verbose';
       }
@@ -561,22 +576,20 @@ app.whenReady().then(async () => {
         finalPrompt = `[IMPORTANT: Use these skills for this session: ${skillsList}. Invoke them with /<skill-name> when relevant to the task.] ${prompt}`;
       }
 
-      const escapedPrompt = finalPrompt.replace(/'/g, "'\\''");
-      command += ` '${escapedPrompt}'`;
+      command += ` ${shellQuote(finalPrompt)}`;
 
       // Update status
       agent.status = 'running';
       agent.currentTask = prompt.slice(0, 100);
       agent.lastActivity = new Date().toISOString();
 
-      const workingPath = (agent.worktreePath || agent.projectPath).replace(/'/g, "'\\''");
-      const fullCommand = `cd '${workingPath}' && ${command}`;
+      const workingPath = agent.worktreePath || agent.projectPath;
+      const fullCommand = buildChangeDirectoryCommand(workingPath, command);
 
       // For long commands, write to a temp script to avoid PTY line-wrapping mangling
       if (fullCommand.length > 100) {
-        const tmpScript = path.join(os.tmpdir(), `claude-agent-${agentId}.sh`);
-        fs.writeFileSync(tmpScript, `#!/bin/bash\n${fullCommand}\n`, { mode: 0o755 });
-        writeProgrammaticInput(ptyProcess, `bash '${tmpScript}'`);
+        const script = createTempCommandScript(`claude-agent-${agentId}`, fullCommand);
+        writeProgrammaticInput(ptyProcess, script.invocation);
       } else {
         writeProgrammaticInput(ptyProcess, fullCommand);
       }

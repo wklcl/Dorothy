@@ -165,6 +165,25 @@ type ClaudeDataType = {
 // { filePath → agentId[] | 'global' }
 type InstructionFiles = Record<string, string[] | 'global'>;
 
+const normalizeFsPath = (filePath: string) => filePath.replace(/\\/g, '/');
+const trimTrailingSlash = (filePath: string) => normalizeFsPath(filePath).replace(/\/+$/, '');
+const joinFsCandidate = (basePath: string, relativePath: string) =>
+  `${basePath.replace(/[\\/]+$/, '')}/${relativePath.replace(/^[\\/]+/, '')}`;
+const toShortPath = (filePath: string) =>
+  normalizeFsPath(filePath)
+    .replace(/^[A-Za-z]:\/Users\/[^/]+\//, '~/')
+    .replace(/^\/(?:Users|home)\/[^/]+\//, '~/');
+const isGlobalInstructionPath = (filePath: string) => {
+  const normalized = normalizeFsPath(filePath).toLowerCase();
+  return (normalized.includes('/.claude/') && !normalized.includes('/.claude/projects/'))
+    || normalized.includes('/.dorothy/');
+};
+const isPathInside = (filePath: string, parentPath: string) => {
+  const normalizedFile = trimTrailingSlash(filePath).toLowerCase();
+  const normalizedParent = trimTrailingSlash(parentPath).toLowerCase();
+  return normalizedFile === normalizedParent || normalizedFile.startsWith(`${normalizedParent}/`);
+};
+
 // ── Build graph ───────────────────────────────────────────────────────────────
 
 function buildGraph(
@@ -233,7 +252,7 @@ function buildGraph(
     }
 
     // ── Memory files (MEMORY.md etc.) for this agent's project ──
-    const normalPath = (p: string) => p?.replace(/\/$/, '').toLowerCase();
+    const normalPath = (p: string) => trimTrailingSlash(p ?? '').toLowerCase();
     const agentPath = normalPath(agent.projectPath ?? '');
     const agentMemory = memories.find(m =>
       normalPath(m.projectPath) === agentPath ||
@@ -258,10 +277,6 @@ function buildGraph(
   });
 
   // ── Instruction files (CLAUDE.md) ──
-  // Show a clean ~/-prefixed path as label
-  const toShortPath = (fp: string) =>
-    fp.replace(/^\/(?:Users|home)\/[^/]+\//, '~/').replace(/^\/Users\/[^/]+\//, '~/');
-
   for (const [filePath, scope] of Object.entries(instructions)) {
     const label = toShortPath(filePath);
     const instrId = `instr:${filePath}`;
@@ -543,11 +558,11 @@ export default function AgentKnowledgeGraph() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [agentList, claudeData, memResult, mcpResult] = await Promise.all([
+      const [agentList, claudeData, memResult, globalMcpResult] = await Promise.all([
         window.electronAPI?.agent.list().catch(() => []) ?? [],
         window.electronAPI?.claude?.getData().catch(() => null) ?? null,
         window.electronAPI?.memory?.listProjects().catch(() => ({ projects: [], error: null })) ?? { projects: [], error: null },
-        window.electronAPI?.shell?.exec({ command: 'cat ~/.claude/mcp.json' }).catch(() => null) ?? null,
+        window.electronAPI?.fs?.readTextFile({ filePath: '~/.claude/mcp.json' }).catch(() => null) ?? null,
       ]);
 
       const typedAgents = agentList as AgentStatus[];
@@ -557,7 +572,7 @@ export default function AgentKnowledgeGraph() {
       // Parse MCP servers from mcp.json
       let mcpServers: Record<string, McpEntry> | undefined;
       try {
-        const mcpJson = (mcpResult as { output?: string } | null)?.output;
+        const mcpJson = (globalMcpResult as { content?: string } | null)?.content;
         if (mcpJson) {
           const parsed = JSON.parse(mcpJson);
           mcpServers = parsed?.mcpServers ?? undefined;
@@ -577,35 +592,26 @@ export default function AgentKnowledgeGraph() {
       // - ~/.claude/CLAUDE.md  (global Claude config)
       // - ~/.dorothy/CLAUDE.md (global Dorothy config)
       // - {projectPath}/CLAUDE.md and {projectPath}/.claude/CLAUDE.md per agent
-      const cmds = [
-        `[ -f "$HOME/.claude/CLAUDE.md" ] && echo "$HOME/.claude/CLAUDE.md"`,
-        `[ -f "$HOME/.dorothy/CLAUDE.md" ] && echo "$HOME/.dorothy/CLAUDE.md"`,
+      const instructionCandidates = [
+        '~/.claude/CLAUDE.md',
+        '~/.dorothy/CLAUDE.md',
         ...uniqueProjectPaths.flatMap(p => [
-          `[ -f "${p}/CLAUDE.md" ] && echo "${p}/CLAUDE.md"`,
-          `[ -f "${p}/.claude/CLAUDE.md" ] && echo "${p}/.claude/CLAUDE.md"`,
+          joinFsCandidate(p, 'CLAUDE.md'),
+          joinFsCandidate(p, '.claude/CLAUDE.md'),
         ]),
-        // Ensure exit code 0 so shell:exec puts output in .output not .error
-        `true`,
-      ].join('; ');
-      const claudeMdResult = await window.electronAPI?.shell?.exec({ command: cmds }).catch(() => null);
+      ];
+      const claudeMdResult = await window.electronAPI?.fs?.findExisting({ paths: instructionCandidates }).catch(() => null);
       const instrFiles: InstructionFiles = {};
-      // shell:exec via PTY may include \r and ANSI codes — strip them
-      const rawOutput = (claudeMdResult as { output?: string; error?: string } | null)?.output
-        ?? (claudeMdResult as { output?: string; error?: string } | null)?.error
-        ?? '';
-      // eslint-disable-next-line no-control-regex
-      const cleanOutput = rawOutput.replace(/\x1b\[[0-9;]*m/g, '').replace(/\r/g, '');
-      const foundPaths = cleanOutput.split('\n').map(l => l.trim()).filter(l => l.startsWith('/'));
+      const foundPaths = (claudeMdResult as { paths?: string[] } | null)?.paths ?? [];
       for (const fp of foundPaths) {
         // Global: ~/.claude/ or ~/.dorothy/ files
-        const isGlobal = (fp.includes('/.claude/') && !fp.includes('/.claude/projects/'))
-          || fp.includes('/.dorothy/');
+        const isGlobal = isGlobalInstructionPath(fp);
         if (isGlobal) {
           instrFiles[fp] = 'global';
         } else {
           // Project-specific: match to agents whose projectPath contains this file
           const matchingIds = typedAgentsCast
-            .filter(a => a.projectPath && fp.startsWith(a.projectPath + '/'))
+            .filter(a => a.projectPath && isPathInside(fp, a.projectPath))
             .map(a => a.id);
           instrFiles[fp] = matchingIds.length > 0 ? matchingIds : 'global';
         }
@@ -615,11 +621,14 @@ export default function AgentKnowledgeGraph() {
       // ── Load per-project MCP servers (.mcp.json / .claude/mcp.json) ──
       const projectMcpResults = await Promise.all(
         uniqueProjectPaths.map(async p => {
-          const res = await window.electronAPI?.shell?.exec({
-            command: `cat "${p}/.mcp.json" 2>/dev/null || cat "${p}/.claude/mcp.json" 2>/dev/null || true`,
+          const res = await window.electronAPI?.fs?.readFirstTextFile({
+            paths: [
+              joinFsCandidate(p, '.mcp.json'),
+              joinFsCandidate(p, '.claude/mcp.json'),
+            ],
           }).catch(() => null);
-          const r = res as { output?: string; error?: string } | null;
-          const output = (r?.output ?? r?.error ?? '').replace(/\r/g, '').trim();
+          const r = res as { content?: string } | null;
+          const output = (r?.content ?? '').replace(/\r/g, '').trim();
           if (!output) return null;
           try {
             const parsed = JSON.parse(output);
@@ -824,15 +833,22 @@ export default function AgentKnowledgeGraph() {
         const res = await window.electronAPI?.memory?.readFile(node.meta.filePath);
         content = res?.content ?? '';
       } else if (node.kind === 'instructions' && node.meta?.filePath) {
-        const fp = node.meta.filePath.replace(/^~/, '');
-        const res = await window.electronAPI?.shell?.exec({ command: `cat "${fp}" 2>/dev/null || cat "$HOME${fp}" 2>/dev/null` });
-        content = (res as { output?: string } | null)?.output ?? '';
+        const res = await window.electronAPI?.fs?.readTextFile({ filePath: node.meta.filePath });
+        content = (res as { content?: string } | null)?.content ?? '';
       } else if (node.kind === 'skill' && node.meta?.skillPath) {
         const p = node.meta.skillPath;
-        const res = await window.electronAPI?.shell?.exec({
-          command: `cat "${p}/AGENTS.md" 2>/dev/null || cat "${p}/SKILL.md" 2>/dev/null || cat "${p}/skills/SKILL.md" 2>/dev/null || cat "${p}/README.md" 2>/dev/null || find "${p}" -maxdepth 2 -name "*.md" 2>/dev/null | head -1 | xargs cat 2>/dev/null || echo "_No documentation found._"`,
+        const res = await window.electronAPI?.fs?.readFirstTextFile({
+          paths: [
+            joinFsCandidate(p, 'AGENTS.md'),
+            joinFsCandidate(p, 'SKILL.md'),
+            joinFsCandidate(p, 'skills/SKILL.md'),
+            joinFsCandidate(p, 'README.md'),
+          ],
+          fallbackRoot: p,
+          fallbackExtensions: ['.md'],
+          maxDepth: 2,
         });
-        content = (res as { output?: string } | null)?.output ?? '';
+        content = (res as { content?: string } | null)?.content || '_No documentation found._';
         setPanelTab('preview');
       } else if (node.kind === 'plugin') {
         content = node.meta?.description
@@ -858,9 +874,7 @@ export default function AgentKnowledgeGraph() {
     if (panelNode.kind === 'memory') {
       await window.electronAPI?.memory?.writeFile(fp, panelDraft);
     } else {
-      // For instruction files outside ~/.claude/projects/
-      const safe = panelDraft.replace(/'/g, "'\\''");
-      await window.electronAPI?.shell?.exec({ command: `printf '%s' '${safe}' > '${fp}'` });
+      await window.electronAPI?.fs?.writeTextFile({ filePath: fp, content: panelDraft });
     }
     setPanelContent(panelDraft);
   }, [panelNode, panelDraft]);

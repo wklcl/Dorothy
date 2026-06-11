@@ -117,7 +117,7 @@ export default function ProjectsPage() {
     setGitLoading(true);
     try {
       const result = await window.electronAPI.shell.exec({
-        command: 'git branch --show-current 2>/dev/null || git rev-parse --abbrev-ref HEAD 2>/dev/null',
+        command: 'git branch --show-current',
         cwd: projectPath,
       });
 
